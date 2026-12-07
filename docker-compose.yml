@@ -1,0 +1,78 @@
+# Each generator's send mode comes from an env var, e.g. in a .env file:
+#   HABITAT_03_MODE=stale
+#   HABITAT_05_MODE=out_of_order
+# Allowed values: regular | stale | out_of_order (default: regular).
+
+# All generators share one image. Only generator-01 builds it, because parallel
+# builds of the same tag collide; the others reuse the local image, never pull it.
+x-generator: &generator
+  image: habitat-generator:latest
+  pull_policy: never
+  restart: unless-stopped
+  depends_on:
+    rabbitmq:
+      condition: service_healthy
+
+x-generator-env: &generator-env
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+  EXCHANGE_NAME: habitat.telemetry
+  INTERVAL_SECONDS: ${INTERVAL_SECONDS:-5}
+  STATE_CHANGE_PROBABILITY: ${STATE_CHANGE_PROBABILITY:-0.1}
+  STALE_EVERY_MESSAGES: ${STALE_EVERY_MESSAGES:-12}
+  STALE_SILENCE_SECONDS: ${STALE_SILENCE_SECONDS:-40}
+  OUT_OF_ORDER_PROBABILITY: ${OUT_OF_ORDER_PROBABILITY:-0.2}
+
+services:
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  generator-01:
+    <<: *generator
+    build: ./generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_01
+      GENERATOR_MODE: ${HABITAT_01_MODE:-regular}
+
+  generator-02:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_02
+      GENERATOR_MODE: ${HABITAT_02_MODE:-regular}
+
+  generator-03:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_03
+      GENERATOR_MODE: ${HABITAT_03_MODE:-regular}
+
+  generator-04:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_04
+      GENERATOR_MODE: ${HABITAT_04_MODE:-regular}
+
+  generator-05:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_05
+      GENERATOR_MODE: ${HABITAT_05_MODE:-regular}
+
+  generator-06:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_06
+      GENERATOR_MODE: ${HABITAT_06_MODE:-regular}
