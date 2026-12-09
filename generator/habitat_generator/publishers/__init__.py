@@ -34,7 +34,9 @@ def build_publisher(settings: Settings) -> Publisher:
         case MessageBroker.KAFKA:
             from habitat_generator.publishers.kafka import KafkaPublisher
 
-            return KafkaPublisher(settings.kafka_bootstrap_servers, settings.kafka_topic)
+            return KafkaPublisher(
+                settings.kafka_bootstrap_servers, settings.kafka_topic, settings.partitioning
+            )
         case MessageBroker.RABBITMQ:
             from habitat_generator.publishers.rabbitmq import RabbitPublisher
 
