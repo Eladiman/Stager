@@ -1,6 +1,7 @@
-"""Wires settings, simulator, send mode and publisher together."""
+"""Wires settings, simulators, send modes and the publisher together."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import random
 
@@ -14,7 +15,7 @@ from habitat_generator.modes import (
     StalePolicy,
     run_generator,
 )
-from habitat_generator.publisher import RabbitPublisher
+from habitat_generator.publishers import Publisher, build_publisher, connected
 from habitat_generator.simulator import HabitatSimulator
 
 logger = logging.getLogger("habitat_generator")
@@ -30,21 +31,46 @@ def build_policy(settings: Settings, rng: random.Random) -> SendPolicy:
             return OutOfOrderPolicy(settings.out_of_order_probability, rng)
 
 
-async def run(settings: Settings) -> None:
-    rng = random.Random(settings.seed)
-    simulator = HabitatSimulator(settings.habitat_id, rng, settings.state_change_probability)
+def habitat_rng(settings: Settings, index: int) -> random.Random:
+    """One independent random stream per habitat; reproducible when SEED is set."""
+    return random.Random(None if settings.seed is None else settings.seed + index)
+
+
+async def run_habitat(
+    settings: Settings, habitat_id: str, rng: random.Random, publisher: Publisher
+) -> None:
+    simulator = HabitatSimulator(habitat_id, rng, settings.state_change_probability)
     policy = build_policy(settings, rng)
-    logger.info("Starting %s in %s mode", settings.habitat_id, settings.generator_mode)
 
-    async with RabbitPublisher(
-        url=settings.rabbitmq_url,
-        exchange_name=settings.exchange_name,
-        queue_name=settings.resolved_queue_name,
-        habitat_id=settings.habitat_id,
-    ) as publisher:
+    async def publish(payload: Payload) -> None:
+        destination = await publisher.publish(habitat_id, payload)
+        logger.info(
+            "%s sent counter=%s ts=%s -> %s",
+            habitat_id,
+            payload["counter"],
+            payload["timestamp"],
+            destination,
+        )
 
-        async def publish(payload: Payload) -> None:
-            await publisher.publish(payload)
-            logger.info("Sent counter=%s ts=%s", payload["counter"], payload["timestamp"])
+    # Spread the first send over one interval so many habitats don't publish in bursts.
+    await asyncio.sleep(rng.uniform(0, settings.interval_seconds))
+    await run_generator(simulator, policy, publish, settings.interval_seconds)
 
-        await run_generator(simulator, policy, publish, settings.interval_seconds)
+
+async def run(settings: Settings) -> None:
+    habitat_ids = settings.resolved_habitat_ids
+    logger.info(
+        "Starting %d habitat(s) %s..%s via %s in %s mode, every %ss",
+        len(habitat_ids),
+        habitat_ids[0],
+        habitat_ids[-1],
+        settings.message_broker,
+        settings.generator_mode,
+        settings.interval_seconds,
+    )
+    async with connected(build_publisher(settings)) as publisher:
+        async with asyncio.TaskGroup() as group:
+            for index, habitat_id in enumerate(habitat_ids):
+                group.create_task(
+                    run_habitat(settings, habitat_id, habitat_rng(settings, index), publisher)
+                )

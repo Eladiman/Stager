@@ -1,13 +1,23 @@
 """Generator settings. Every field is read from the environment variable of the same name.
 
 Environment variables:
-    HABITAT_ID                  required, e.g. habitat_05
+    Habitats this process simulates — set exactly one of:
+    HABITAT_ID                  one habitat, e.g. habitat_05
+    HABITAT_IDS                 comma list, e.g. habitat_01,habitat_04
+    HABITAT_RANGE               inclusive numeric range, e.g. 7-56 -> habitat_07 .. habitat_56
+
+    MESSAGE_BROKER              kafka | rabbitmq   (default: kafka)
+
+    kafka:
+    KAFKA_BOOTSTRAP_SERVERS     localhost:9092
+    KAFKA_TOPIC                 habitat.telemetry   (message key = habitat id)
+
+    rabbitmq:
     RABBITMQ_URL                amqp://guest:guest@localhost:5672/
     EXCHANGE_NAME               habitat.telemetry (headers exchange)
-    QUEUE_NAME                  default: <HABITAT_ID>.queue
 
     GENERATOR_MODE              regular | stale | out_of_order   (default: regular)
-    INTERVAL_SECONDS            5.0
+    INTERVAL_SECONDS            5.0   per habitat
     STATE_CHANGE_PROBABILITY    0.1   chance per message that the habitat state changes
 
     stale mode:
@@ -18,25 +28,60 @@ Environment variables:
     OUT_OF_ORDER_PROBABILITY    0.2   chance a message is held and sent after the next one
 
     SEED                        optional, makes the random stream reproducible
-    LOG_LEVEL                   INFO
+    LOG_LEVEL                   INFO logs every sent message; WARNING keeps high-rate runs quiet
 """
 from __future__ import annotations
 
-from pydantic import Field
+import re
+from enum import StrEnum
+
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from habitat_generator.modes import Mode
 
 STALE_THRESHOLD_SECONDS = 30
+HABITAT_ID_PATTERN = re.compile(r"^habitat_\d{2,}$")
+RANGE_PATTERN = re.compile(r"^\s*(\d+)\s*-\s*(\d+)\s*$")
+
+
+class MessageBroker(StrEnum):
+    """Allowed values of MESSAGE_BROKER."""
+
+    KAFKA = "kafka"
+    RABBITMQ = "rabbitmq"
+
+
+def format_habitat_id(number: int) -> str:
+    return f"habitat_{number:02d}"
+
+
+def parse_habitat_range(text: str) -> tuple[str, ...]:
+    match = RANGE_PATTERN.match(text)
+    if match is None:
+        raise ValueError(f"HABITAT_RANGE must look like '7-56', got {text!r}")
+    first, last = int(match[1]), int(match[2])
+    if first < 1 or last < first:
+        raise ValueError(f"HABITAT_RANGE must be ascending and start at 1 or more, got {text!r}")
+    return tuple(format_habitat_id(n) for n in range(first, last + 1))
+
+
+def parse_habitat_list(text: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in text.split(",") if item.strip())
 
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(frozen=True)
 
-    habitat_id: str = Field(pattern=r"^habitat_\d{2}$")
+    habitat_id: str | None = None
+    habitat_ids: str | None = None
+    habitat_range: str | None = None
+
+    message_broker: MessageBroker = MessageBroker.KAFKA
+    kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_topic: str = "habitat.telemetry"
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
     exchange_name: str = "habitat.telemetry"
-    queue_name: str | None = None
 
     generator_mode: Mode = Mode.REGULAR
     interval_seconds: float = Field(default=5.0, gt=0)
@@ -50,6 +95,25 @@ class Settings(BaseSettings):
     seed: int | None = None
     log_level: str = "INFO"
 
+    @model_validator(mode="after")
+    def _check_habitats(self) -> Settings:
+        sources = [self.habitat_id, self.habitat_ids, self.habitat_range]
+        if sum(source is not None for source in sources) != 1:
+            raise ValueError("Set exactly one of HABITAT_ID, HABITAT_IDS or HABITAT_RANGE")
+        ids = self.resolved_habitat_ids
+        if not ids:
+            raise ValueError("No habitat ids configured")
+        invalid = [habitat for habitat in ids if not HABITAT_ID_PATTERN.match(habitat)]
+        if invalid:
+            raise ValueError(f"Habitat ids must look like habitat_05: {invalid}")
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"Duplicate habitat ids: {ids}")
+        return self
+
     @property
-    def resolved_queue_name(self) -> str:
-        return self.queue_name or f"{self.habitat_id}.queue"
+    def resolved_habitat_ids(self) -> tuple[str, ...]:
+        if self.habitat_id is not None:
+            return (self.habitat_id,)
+        if self.habitat_ids is not None:
+            return parse_habitat_list(self.habitat_ids)
+        return parse_habitat_range(self.habitat_range or "")

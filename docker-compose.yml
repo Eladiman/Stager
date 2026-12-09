@@ -1,7 +1,16 @@
-# Each generator's send mode comes from an env var, e.g. in a .env file:
+# Dev environment. Production runs on OpenShift (see deploy/openshift).
+#
+# Broker: generators publish to Kafka by default. To use RabbitMQ instead:
+#   MESSAGE_BROKER=rabbitmq docker compose --profile rabbitmq up -d
+#
+# Per-habitat send mode (regular | stale | out_of_order), e.g. in a .env file:
 #   HABITAT_03_MODE=stale
-#   HABITAT_05_MODE=out_of_order
-# Allowed values: regular | stale | out_of_order (default: regular).
+#
+# Kafka UI (messages per partition, browse messages): http://localhost:8080
+#
+# Profiles:
+#   load      one extra generator simulating many habitats fast (LOAD_HABITAT_RANGE, LOAD_INTERVAL_SECONDS)
+#   rabbitmq  RabbitMQ broker (management UI on http://localhost:15672)
 
 # All generators share one image. Only generator-01 builds it, because parallel
 # builds of the same tag collide; the others reuse the local image, never pull it.
@@ -10,10 +19,17 @@ x-generator: &generator
   pull_policy: never
   restart: unless-stopped
   depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+      required: false
     rabbitmq:
       condition: service_healthy
+      required: false
 
 x-generator-env: &generator-env
+  MESSAGE_BROKER: ${MESSAGE_BROKER:-kafka}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC: habitat.telemetry
   RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
   EXCHANGE_NAME: habitat.telemetry
   INTERVAL_SECONDS: ${INTERVAL_SECONDS:-5}
@@ -23,8 +39,64 @@ x-generator-env: &generator-env
   OUT_OF_ORDER_PROBABILITY: ${OUT_OF_ORDER_PROBABILITY:-0.2}
 
 services:
+  kafka:
+    # Kafka 4.x: KRaft only, and the KIP-848 consumer protocol the stager relies on.
+    image: apache/kafka:4.1.0
+    ports:
+      - "9094:9094"   # host access: localhost:9094
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  kafka-init:
+    # Topics are infrastructure: created once here (KafkaTopic resources on OpenShift).
+    image: apache/kafka:4.1.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      PARTITIONS: ${KAFKA_PARTITIONS:-24}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        topics=/opt/kafka/bin/kafka-topics.sh
+        $$topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic habitat.telemetry --partitions "$$PARTITIONS" --replication-factor 1
+        $$topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic habitat.telemetry.dlq --partitions 1 --replication-factor 1
+        $$topics --bootstrap-server kafka:9092 --describe --topic habitat.telemetry | head -1
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: dev
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
   rabbitmq:
     image: rabbitmq:3.13-management
+    profiles: ["rabbitmq"]
     ports:
       - "5672:5672"
       - "15672:15672"
@@ -76,3 +148,14 @@ services:
       <<: *generator-env
       HABITAT_ID: habitat_06
       GENERATOR_MODE: ${HABITAT_06_MODE:-regular}
+
+  generator-load:
+    <<: *generator
+    profiles: ["load"]
+    environment:
+      <<: *generator-env
+      HABITAT_RANGE: ${LOAD_HABITAT_RANGE:-7-56}
+      INTERVAL_SECONDS: ${LOAD_INTERVAL_SECONDS:-0.5}
+      GENERATOR_MODE: ${LOAD_MODE:-regular}
+      # Many habitats at a fast rate: per-message INFO logs would flood the output.
+      LOG_LEVEL: ${LOAD_LOG_LEVEL:-WARNING}
