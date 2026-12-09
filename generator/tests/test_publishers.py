@@ -9,6 +9,14 @@ from habitat_generator.publishers.kafka import KafkaPublisher
 from habitat_generator.publishers.rabbitmq import RabbitPublisher
 
 
+class FakeDeliveredMessage:
+    def partition(self):
+        return 5
+
+    def offset(self):
+        return 42
+
+
 class FakeAIOProducer:
     instances: list["FakeAIOProducer"] = []
 
@@ -21,7 +29,7 @@ class FakeAIOProducer:
     async def produce(self, topic, value=None, key=None):
         self.sent.append((topic, key, value))
         delivered = asyncio.get_running_loop().create_future()
-        delivered.set_result(None)
+        delivered.set_result(FakeDeliveredMessage())
         return delivered
 
     async def flush(self):
@@ -61,11 +69,12 @@ def test_kafka_publisher_keys_messages_by_habitat():
             "kafka:9092", "habitat.telemetry", producer_factory=FakeAIOProducer
         )
         async with connected(publisher):
-            await publisher.publish("habitat_03", {"counter": 1})
-        return FakeAIOProducer.instances[-1]
+            destination = await publisher.publish("habitat_03", {"counter": 1})
+        return FakeAIOProducer.instances[-1], destination
 
-    producer = asyncio.run(scenario())
+    producer, destination = asyncio.run(scenario())
 
+    assert destination == "habitat.telemetry[5]@42"
     topic, key, value = producer.sent[0]
     assert topic == "habitat.telemetry"
     assert key == b"habitat_03"

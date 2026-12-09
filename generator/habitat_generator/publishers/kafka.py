@@ -48,13 +48,15 @@ class KafkaPublisher:
             "Kafka: producing to topic %s on %s", self._topic, self._config["bootstrap.servers"]
         )
 
-    async def publish(self, habitat_id: str, payload: dict[str, Any]) -> None:
+    async def publish(self, habitat_id: str, payload: dict[str, Any]) -> str:
+        """Send and wait for the broker's ack; returns where it landed, e.g. `habitat.telemetry[5]@42`."""
         if self._producer is None:
             raise RuntimeError("publish() called before connect()")
         delivery = await self._producer.produce(
             self._topic, value=json.dumps(payload).encode(), key=habitat_id.encode()
         )
-        await delivery
+        message = await delivery
+        return f"{self._topic}[{message.partition()}]@{message.offset()}"
 
     async def close(self) -> None:
         if self._producer is not None:

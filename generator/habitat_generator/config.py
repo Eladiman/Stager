@@ -28,7 +28,7 @@ Environment variables:
     OUT_OF_ORDER_PROBABILITY    0.2   chance a message is held and sent after the next one
 
     SEED                        optional, makes the random stream reproducible
-    LOG_LEVEL                   INFO (DEBUG logs every message)
+    LOG_LEVEL                   INFO logs every sent message; WARNING keeps high-rate runs quiet
 """
 from __future__ import annotations
 

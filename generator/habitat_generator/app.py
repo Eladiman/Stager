@@ -43,8 +43,14 @@ async def run_habitat(
     policy = build_policy(settings, rng)
 
     async def publish(payload: Payload) -> None:
-        await publisher.publish(habitat_id, payload)
-        logger.debug("%s sent counter=%s", habitat_id, payload["counter"])
+        destination = await publisher.publish(habitat_id, payload)
+        logger.info(
+            "%s sent counter=%s ts=%s -> %s",
+            habitat_id,
+            payload["counter"],
+            payload["timestamp"],
+            destination,
+        )
 
     # Spread the first send over one interval so many habitats don't publish in bursts.
     await asyncio.sleep(rng.uniform(0, settings.interval_seconds))

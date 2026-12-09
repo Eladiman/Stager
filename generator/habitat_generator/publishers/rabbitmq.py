@@ -56,7 +56,8 @@ class RabbitPublisher:
             self._exchange_name,
         )
 
-    async def publish(self, habitat_id: str, payload: dict[str, Any]) -> None:
+    async def publish(self, habitat_id: str, payload: dict[str, Any]) -> str:
+        """Send to the exchange; returns the queue the message is routed to."""
         if self._exchange is None:
             raise RuntimeError("publish() called before connect()")
         message = aio_pika.Message(
@@ -66,6 +67,7 @@ class RabbitPublisher:
             headers={HABITAT_HEADER: habitat_id},
         )
         await self._exchange.publish(message, routing_key="")
+        return queue_name(habitat_id)
 
     async def close(self) -> None:
         if self._connection is not None:
