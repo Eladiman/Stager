@@ -8,7 +8,7 @@
     .\scripts\preview.ps1                          # whatever is checked out now
 
     Removes the previous stack and its data first (skip with -KeepData), so Kafka UI shows only this run.
-    Leaves the stack running; Kafka UI: http://localhost:8080. Stop it with: docker compose down
+    Leaves the stack running; Kafka UI: http://localhost:8080, database: localhost:5432 (stager/stager, habitat). Stop it with: docker compose down
 #>
 param(
     [string]$Ref = "",
@@ -53,6 +53,14 @@ if (-not $KeepData) {
 
 Invoke-Step "Build and start the stack" { & $python scripts/smoke_test.py --all-services }
 
+Invoke-Step "Stager unit and integration tests" {
+    & $python -m pip install -q -r stager/requirements-dev.txt
+    $env:STAGER_TEST_DATABASE_URL = "postgresql://stager:stager@localhost:5432/postgres"
+    Push-Location stager
+    try { & $python -m pytest -q -rs } finally { Pop-Location; Remove-Item Env:STAGER_TEST_DATABASE_URL }
+}
+
 $url = "http://localhost:8080/ui/clusters/dev/all-topics/habitat.telemetry"
 Write-Host "`nPreview running on $(git branch --show-current). Kafka UI: $url" -ForegroundColor Green
+Write-Host "Database (DataGrip): localhost:5432, database habitat, user/password stager/stager" -ForegroundColor Green
 if (-not $NoBrowser) { Start-Process $url }

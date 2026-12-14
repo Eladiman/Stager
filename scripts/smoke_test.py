@@ -5,7 +5,8 @@ Used by CI on every pull request and by scripts/preview.ps1 locally.
     python scripts/smoke_test.py            # up --build, check, leave the stack running
     python scripts/smoke_test.py --down     # ... and tear it down afterwards (CI)
 
-Passes when every generator has logged successful sends and the Kafka topic holds messages.
+Passes when the database migrations have run, every generator has logged successful sends,
+and the Kafka topic holds messages.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ from datetime import datetime, timezone
 
 TOPIC = "habitat.telemetry"
 GENERATORS = [f"generator-0{n}" for n in range(1, 7)]
-CORE_SERVICES = ["kafka", "kafka-init", *GENERATORS]
+CORE_SERVICES = ["kafka", "kafka-init", "timescaledb", "stager-migrate", *GENERATORS]
 SENT_LINE = re.compile(r" sent counter=\d+ ")
 MIN_SENDS_PER_GENERATOR = 2
 
@@ -56,6 +57,27 @@ def messages_per_partition() -> dict[int, int]:
         if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
             counts[int(parts[1])] = int(parts[2])
     return counts
+
+
+def applied_migrations() -> list[str]:
+    """Migration files recorded by stager-migrate; empty until it has finished."""
+    output = compose(
+        "exec", "-T", "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tAc",
+        "SELECT name FROM schema_migrations ORDER BY version",
+        check=False,
+    )
+    return [line.strip() for line in output.splitlines() if line.strip().endswith(".sql")]
+
+
+def wait_for_migrations(timeout_seconds: float) -> list[str]:
+    deadline = time.monotonic() + timeout_seconds
+    while not (migrations := applied_migrations()) and time.monotonic() < deadline:
+        time.sleep(2)
+    return migrations
+
+
+def report_migrations(migrations: list[str]) -> None:
+    print(f"Database migrations applied: {', '.join(migrations) or 'none'}")
 
 
 def report(sends: dict[str, int], partitions: dict[int, int]) -> None:
@@ -97,6 +119,12 @@ def main() -> int:
     compose("up", "-d", "--build", *services)
 
     try:
+        migrations = wait_for_migrations(args.timeout)
+        report_migrations(migrations)
+        if not migrations:
+            print("SMOKE TEST FAILED: database migrations did not run. Recent logs:")
+            print(compose("logs", "--no-color", "--tail", "40", "stager-migrate", check=False))
+            return 1
         if wait_for_flow(started_at, args.timeout):
             print("SMOKE TEST PASSED")
             return 0

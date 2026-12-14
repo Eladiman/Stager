@@ -19,6 +19,21 @@ jobs:
   tests:
     name: tests
     runs-on: ubuntu-latest
+    services:
+      # Stager integration tests run against a real TimescaleDB.
+      timescaledb:
+        image: timescale/timescaledb:latest-pg16
+        env:
+          POSTGRES_USER: stager
+          POSTGRES_PASSWORD: stager
+          POSTGRES_DB: habitat
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U stager -d habitat"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       # actions/checkout cannot clone SHA-256 repositories, so check out with plain git.
       - name: Check out (SHA-256 repository)
@@ -42,6 +57,14 @@ jobs:
         run: |
           pip install -r requirements-dev.txt
           pytest -q
+
+      - name: Stager unit and integration tests
+        working-directory: stager
+        env:
+          STAGER_TEST_DATABASE_URL: postgresql://stager:stager@localhost:5432/postgres
+        run: |
+          pip install -r requirements-dev.txt
+          pytest -q -rs
 
   compose-smoke:
     name: compose-smoke
