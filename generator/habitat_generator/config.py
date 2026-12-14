@@ -11,6 +11,9 @@ Environment variables:
     kafka:
     KAFKA_BOOTSTRAP_SERVERS     localhost:9092
     KAFKA_TOPIC                 habitat.telemetry   (message key = habitat id)
+    PARTITIONING                habitat_number | key_hash   (default: habitat_number)
+                                habitat_number: partition = (habitat number - 1) % partitions
+                                key_hash: Kafka's default murmur2 hash of the key
 
     rabbitmq:
     RABBITMQ_URL                amqp://guest:guest@localhost:5672/
@@ -39,6 +42,7 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from habitat_generator.modes import Mode
+from habitat_generator.partitioning import Partitioning
 
 STALE_THRESHOLD_SECONDS = 30
 HABITAT_ID_PATTERN = re.compile(r"^habitat_\d{2,}$")
@@ -80,6 +84,7 @@ class Settings(BaseSettings):
     message_broker: MessageBroker = MessageBroker.KAFKA
     kafka_bootstrap_servers: str = "localhost:9092"
     kafka_topic: str = "habitat.telemetry"
+    partitioning: Partitioning = Partitioning.HABITAT_NUMBER
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
     exchange_name: str = "habitat.telemetry"
 
