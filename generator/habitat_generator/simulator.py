@@ -30,8 +30,11 @@ LANDMARK_NAMES = (
 CRAFT_CLASSES = ("NARWAL", "MANTA", "ORCA")
 TETHER_SLOT_COUNT = 3
 UNASSIGNED_TETHER = -1
-MAX_CAMPAIGN_HISTORY = 3
+UNLINKED_CRAFT = "Stub"
+MAX_TETHER_REF = 999
+MAX_CRAFTS = 3
 ISRAEL = ZoneInfo("Asia/Jerusalem")
+MAX_CAMPAIGN_HISTORY = 3
 
 
 def utc_now() -> datetime:
@@ -109,7 +112,10 @@ class HabitatSimulator:
             self._toggle_landmark,
             self._add_landmark,
             self._remove_landmark,
-            self._change_tether,
+            self._assign_tether,
+            self._release_tether,
+            self._retune_tether,
+            self._move_tether,
             self._move_interest_center,
             self._toggle_habitat_up,
         )
@@ -138,13 +144,14 @@ class HabitatSimulator:
             craft=[
                 Craft(
                     craft_class=rng.choice(CRAFT_CLASSES),
-                    hull_id=0,
+                    hull_id=hull_id,
                     module_id=0,
-                    tether_label="Stub",
+                    tether_label=UNLINKED_CRAFT,
                     lat=rng.uniform(-60, 60),
                     lon=rng.uniform(-180, 180),
                     roll=rng.uniform(-3, 3),
                 )
+                for hull_id in sorted(rng.sample(range(1, 100), k=rng.randint(1, MAX_CRAFTS)))
             ],
         )
 
@@ -207,14 +214,57 @@ class HabitatSimulator:
             return
         del landmarks[self._rng.choice(list(landmarks))]
 
-    def _change_tether(self, _now: datetime) -> None:
-        tether = self._rng.choice(self._state.tethers)
-        if tether.ref == UNASSIGNED_TETHER:
-            tether.ref = self._rng.randint(0, 99)
-            tether.aux = self._rng.randint(0, 3)
-            tether.type = self._rng.randint(1, 4)
+    # Tethers: -1 slots are dummies. Assigning one gives the tether and one craft the same
+    # number (TetherRef == craft Tether); the list grows, shrinks and reorders over time.
+
+    def _assigned_tethers(self) -> list[Tether]:
+        return [t for t in self._state.tethers if t.ref != UNASSIGNED_TETHER]
+
+    def _craft_linked_to(self, ref: int) -> Craft | None:
+        label = str(ref)
+        return next((c for c in self._state.craft if c.tether_label == label), None)
+
+    def _assign_tether(self, _now: datetime) -> None:
+        unlinked = [c for c in self._state.craft if c.tether_label == UNLINKED_CRAFT]
+        if not unlinked:
+            return
+        used = {t.ref for t in self._assigned_tethers()}
+        ref = self._rng.choice([r for r in range(1, MAX_TETHER_REF + 1) if r not in used])
+        tether = Tether(ref, self._rng.randint(0, 3), self._rng.randint(1, 4))
+        tethers = self._state.tethers
+        dummies = [i for i, t in enumerate(tethers) if t.ref == UNASSIGNED_TETHER]
+        if dummies and self._rng.random() < 0.7:
+            tethers[self._rng.choice(dummies)] = tether
+        else:
+            tethers.insert(self._rng.randint(0, len(tethers)), tether)
+        self._rng.choice(unlinked).tether_label = str(ref)
+
+    def _release_tether(self, _now: datetime) -> None:
+        assigned = self._assigned_tethers()
+        if not assigned:
+            return
+        tether = self._rng.choice(assigned)
+        craft = self._craft_linked_to(tether.ref)
+        if craft is not None:
+            craft.tether_label = UNLINKED_CRAFT
+        tethers = self._state.tethers
+        if len(tethers) > 1 and self._rng.random() < 0.5:
+            tethers.remove(tether)
         else:
             tether.ref, tether.aux, tether.type = UNASSIGNED_TETHER, 0, 0
+
+    def _retune_tether(self, _now: datetime) -> None:
+        assigned = self._assigned_tethers()
+        if assigned:
+            tether = self._rng.choice(assigned)
+            tether.aux = self._rng.randint(0, 3)
+            tether.type = self._rng.randint(1, 4)
+
+    def _move_tether(self, _now: datetime) -> None:
+        tethers = self._state.tethers
+        if len(tethers) > 1:
+            tether = tethers.pop(self._rng.randrange(len(tethers)))
+            tethers.insert(self._rng.randint(0, len(tethers)), tether)
 
     def _move_interest_center(self, now: datetime) -> None:
         self._state.interest_center = self._new_interest_center(now)
