@@ -45,3 +45,16 @@ def test_invalid_habitat_config_is_rejected(monkeypatch, env):
         monkeypatch.setenv(name, value)
     with pytest.raises(ValueError):
         Settings()
+
+
+def test_payload_timezone_defaults_to_israel(monkeypatch):
+    monkeypatch.setenv("HABITAT_ID", "habitat_05")
+    monkeypatch.delenv("PAYLOAD_TIMEZONE", raising=False)
+    assert Settings().zone.key == "Asia/Jerusalem"
+
+
+def test_unknown_payload_timezone_is_rejected(monkeypatch):
+    monkeypatch.setenv("HABITAT_ID", "habitat_05")
+    monkeypatch.setenv("PAYLOAD_TIMEZONE", "Mars/Olympus")
+    with pytest.raises(ValueError, match="PAYLOAD_TIMEZONE"):
+        Settings()

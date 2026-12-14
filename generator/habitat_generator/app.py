@@ -39,7 +39,9 @@ def habitat_rng(settings: Settings, index: int) -> random.Random:
 async def run_habitat(
     settings: Settings, habitat_id: str, rng: random.Random, publisher: Publisher
 ) -> None:
-    simulator = HabitatSimulator(habitat_id, rng, settings.state_change_probability)
+    simulator = HabitatSimulator(
+        habitat_id, rng, settings.state_change_probability, zone=settings.zone
+    )
     policy = build_policy(settings, rng)
 
     async def publish(payload: Payload) -> None:
