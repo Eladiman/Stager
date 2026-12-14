@@ -1,0 +1,36 @@
+"""Stager settings. Every field is read from the environment variable of the same name.
+
+Environment variables:
+    DATABASE_URL            postgresql://stager:stager@localhost:5432/habitat
+    LOG_LEVEL               INFO
+
+    storage (applied by `python -m stager migrate`):
+    RETENTION_DAYS          unset = keep data forever (production default).
+                            N = delete hypertable data and closed event intervals older than N days.
+    CHUNK_INTERVAL_HOURS    168 (7 days). Size of new hypertable chunks; retention drops whole
+                            chunks, so keep it well below RETENTION_DAYS (e.g. 1 hour for 1 day).
+"""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(frozen=True)
+
+    database_url: str = "postgresql://stager:stager@localhost:5432/habitat"
+    log_level: str = "INFO"
+
+    retention_days: int | None = Field(default=None, ge=1)
+    chunk_interval_hours: int = Field(default=7 * 24, ge=1)
+
+    @property
+    def retention(self) -> timedelta | None:
+        return None if self.retention_days is None else timedelta(days=self.retention_days)
+
+    @property
+    def chunk_interval(self) -> timedelta:
+        return timedelta(hours=self.chunk_interval_hours)

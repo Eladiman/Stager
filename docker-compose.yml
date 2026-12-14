@@ -7,6 +7,8 @@
 #   HABITAT_03_MODE=stale
 #
 # Kafka UI (messages per partition, browse messages): http://localhost:8080
+# Database (TimescaleDB): localhost:5432, user/password stager/stager, database habitat
+#   data older than RETENTION_DAYS (default 1) is deleted automatically
 #
 # Profiles:
 #   load      one extra generator simulating many habitats fast (LOAD_HABITAT_RANGE, LOAD_INTERVAL_SECONDS)
@@ -108,6 +110,36 @@ services:
       timeout: 5s
       retries: 12
 
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: stager
+      POSTGRES_PASSWORD: stager
+      POSTGRES_DB: habitat
+    volumes:
+      - timescaledb-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stager -d habitat"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  stager-migrate:
+    # One-shot: applies pending migrations and exits (a Job on OpenShift).
+    build: ./stager
+    image: habitat-stager:latest
+    command: ["python", "-m", "stager", "migrate"]
+    environment:
+      DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
+      # Dev keeps 1 day of data in 1-hour chunks; production leaves RETENTION_DAYS unset (keep).
+      RETENTION_DAYS: ${RETENTION_DAYS:-1}
+      CHUNK_INTERVAL_HOURS: ${CHUNK_INTERVAL_HOURS:-1}
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
   generator-01:
     <<: *generator
     build: ./generator
@@ -161,3 +193,6 @@ services:
       GENERATOR_MODE: ${LOAD_MODE:-regular}
       # Many habitats at a fast rate: per-message INFO logs would flood the output.
       LOG_LEVEL: ${LOAD_LOG_LEVEL:-WARNING}
+
+volumes:
+  timescaledb-data:
