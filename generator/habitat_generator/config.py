@@ -30,6 +30,8 @@ Environment variables:
     out_of_order mode:
     OUT_OF_ORDER_PROBABILITY    0.2   chance a message is held and sent after the next one
 
+    PAYLOAD_TIMEZONE            Asia/Jerusalem   zone of the wall-clock timestamp / captured_at
+
     SEED                        optional, makes the random stream reproducible
     LOG_LEVEL                   INFO logs every sent message; WARNING keeps high-rate runs quiet
 """
@@ -37,8 +39,9 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from habitat_generator.modes import Mode
@@ -97,8 +100,19 @@ class Settings(BaseSettings):
 
     out_of_order_probability: float = Field(default=0.2, ge=0, le=1)
 
+    payload_timezone: str = "Asia/Jerusalem"
+
     seed: int | None = None
     log_level: str = "INFO"
+
+    @field_validator("payload_timezone")
+    @classmethod
+    def _check_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as error:
+            raise ValueError(f"PAYLOAD_TIMEZONE is not a known time zone: {value!r}") from error
+        return value
 
     @model_validator(mode="after")
     def _check_habitats(self) -> Settings:
@@ -122,3 +136,7 @@ class Settings(BaseSettings):
         if self.habitat_ids is not None:
             return parse_habitat_list(self.habitat_ids)
         return parse_habitat_range(self.habitat_range or "")
+
+    @property
+    def zone(self) -> ZoneInfo:
+        return ZoneInfo(self.payload_timezone)

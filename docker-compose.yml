@@ -31,6 +31,7 @@ x-generator-env: &generator-env
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   KAFKA_TOPIC: habitat.telemetry
   PARTITIONING: ${PARTITIONING:-habitat_number}
+  PAYLOAD_TIMEZONE: ${PAYLOAD_TIMEZONE:-Asia/Jerusalem}
   RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
   EXCHANGE_NAME: habitat.telemetry
   INTERVAL_SECONDS: ${INTERVAL_SECONDS:-5}

@@ -4,8 +4,9 @@ from __future__ import annotations
 import random
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 Payload = dict[str, Any]
 Clock = Callable[[], datetime]
@@ -30,6 +31,7 @@ CRAFT_CLASSES = ("NARWAL", "MANTA", "ORCA")
 TETHER_SLOT_COUNT = 3
 UNASSIGNED_TETHER = -1
 MAX_CAMPAIGN_HISTORY = 3
+ISRAEL = ZoneInfo("Asia/Jerusalem")
 
 
 def utc_now() -> datetime:
@@ -40,9 +42,9 @@ def epoch_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
 
-def iso_naive_utc(moment: datetime, timespec: str) -> str:
-    """Render like the source system: UTC wall time without an offset."""
-    return moment.astimezone(timezone.utc).replace(tzinfo=None).isoformat(timespec=timespec)
+def wall_time(moment: datetime, zone: tzinfo, timespec: str) -> str:
+    """Render like the source system: local wall time in `zone` without an offset."""
+    return moment.astimezone(zone).replace(tzinfo=None).isoformat(timespec=timespec)
 
 
 @dataclass
@@ -90,8 +92,10 @@ class HabitatSimulator:
         rng: random.Random,
         state_change_probability: float,
         clock: Clock = utc_now,
+        zone: tzinfo = ISRAEL,
     ) -> None:
         self._habitat_id = habitat_id
+        self._zone = zone
         self._rng = rng
         self._state_change_probability = state_change_probability
         self._clock = clock
@@ -232,7 +236,7 @@ class HabitatSimulator:
         captured_at = now + timedelta(milliseconds=self._rng.randint(200, 8000))
         return {
             "status": "success",
-            "timestamp": iso_naive_utc(now, "microseconds"),
+            "timestamp": wall_time(now, self._zone, "microseconds"),
             "counter": self._counter,
             "data": {
                 "active_band": state.active_band,
@@ -272,5 +276,5 @@ class HabitatSimulator:
             },
             "target_habitat": self._habitat_id,
             "stale_flag": False,
-            "captured_at": iso_naive_utc(captured_at, "milliseconds"),
+            "captured_at": wall_time(captured_at, self._zone, "milliseconds"),
         }
