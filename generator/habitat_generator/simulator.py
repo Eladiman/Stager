@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -28,13 +28,22 @@ LANDMARK_NAMES = (
     "kelp_forest",
 )
 CRAFT_CLASSES = ("NARWAL", "MANTA", "ORCA")
-TETHER_SLOT_COUNT = 3
-UNASSIGNED_TETHER = -1
-UNLINKED_CRAFT = "Stub"
+DUMMY = -1  # unassigned tether (TetherRef) and placeholder craft (Tether)
+INITIAL_SLOTS = 3
+MIN_SLOTS, MAX_SLOTS = 1, 6
 MAX_TETHER_REF = 999
-MAX_CRAFTS = 3
 ISRAEL = ZoneInfo("Asia/Jerusalem")
-MAX_CAMPAIGN_HISTORY = 3
+
+# A slot's placeholder craft, as the source system sends it (the CLAUDE.md sample).
+DUMMY_CRAFT: Payload = {
+    "CraftClass": "NARWAL",
+    "HullId": 0,
+    "Tether": DUMMY,
+    "lat": 0,
+    "long": 0,
+    "Roll": 0,
+    "ModuleId": 0,
+}
 
 
 def utc_now() -> datetime:
@@ -57,33 +66,44 @@ class Landmark:
 
 
 @dataclass
-class Tether:
-    ref: int
-    aux: int
-    type: int
-
-
-@dataclass
 class Craft:
     craft_class: str
     hull_id: int
     module_id: int
-    tether_label: str
     lat: float
     lon: float
     roll: float
 
 
 @dataclass
+class Slot:
+    """One position in the paired `tethers` / `craft` lists; the pair always moves together.
+
+    empty:     ref == DUMMY, craft is None   -> TetherRef -1, placeholder craft
+    assigned:  ref is real,  craft is None   -> TetherRef 900, placeholder craft
+    linked:    ref is real,  craft is set    -> TetherRef 900, real craft with Tether 900
+    """
+
+    ref: int = DUMMY
+    aux: int = 0
+    type: int = 0
+    craft: Craft | None = None
+
+    @property
+    def is_assigned(self) -> bool:
+        return self.ref != DUMMY
+
+
+@dataclass
 class HabitatState:
-    campaigns: list[dict[str, Any]]
+    campaign: dict[str, Any]
     bands: dict[int, str]
     active_band: int
     landmarks: dict[int, Landmark]
-    tethers: list[Tether]
+    slots: list[Slot]
     interest_center: dict[str, Any]
-    craft: list[Craft]
     habitat_up: int = 1
+    used_hull_ids: set[int] = field(default_factory=set)
 
 
 class HabitatSimulator:
@@ -113,9 +133,13 @@ class HabitatSimulator:
             self._add_landmark,
             self._remove_landmark,
             self._assign_tether,
+            self._link_craft,
+            self._unlink_craft,
             self._release_tether,
             self._retune_tether,
-            self._move_tether,
+            self._move_slot,
+            self._add_slot,
+            self._remove_slot,
             self._move_interest_center,
             self._toggle_habitat_up,
         )
@@ -132,27 +156,14 @@ class HabitatSimulator:
 
     def _initial_state(self, now: datetime) -> HabitatState:
         rng = self._rng
-        first_campaign_id = rng.randint(1000, 3000)
         landmark_names = rng.sample(LANDMARK_NAMES, k=3)
         return HabitatState(
-            campaigns=[self._new_campaign(first_campaign_id, now)],
+            campaign=self._new_campaign(rng.randint(1000, 3000), now),
             bands={1: BAND_NAMES[0], 2: BAND_NAMES[1], 3: BAND_NAMES[2]},
             active_band=1,
             landmarks={self._new_id(): Landmark(name, 0) for name in landmark_names},
-            tethers=[Tether(UNASSIGNED_TETHER, 0, 0) for _ in range(TETHER_SLOT_COUNT)],
+            slots=[Slot() for _ in range(INITIAL_SLOTS)],
             interest_center=self._new_interest_center(now),
-            craft=[
-                Craft(
-                    craft_class=rng.choice(CRAFT_CLASSES),
-                    hull_id=hull_id,
-                    module_id=0,
-                    tether_label=UNLINKED_CRAFT,
-                    lat=rng.uniform(-60, 60),
-                    lon=rng.uniform(-180, 180),
-                    roll=rng.uniform(-3, 3),
-                )
-                for hull_id in sorted(rng.sample(range(1, 100), k=rng.randint(1, MAX_CRAFTS)))
-            ],
         )
 
     def _new_id(self) -> int:
@@ -177,13 +188,24 @@ class HabitatSimulator:
             "id": self._new_id(),
         }
 
+    def _new_craft(self) -> Craft:
+        used = self._state.used_hull_ids
+        hull_id = self._rng.choice([h for h in range(1, 1000) if h not in used])
+        used.add(hull_id)
+        return Craft(
+            craft_class=self._rng.choice(CRAFT_CLASSES),
+            hull_id=hull_id,
+            module_id=self._rng.randint(0, 3),
+            lat=self._rng.uniform(-60, 60),
+            lon=self._rng.uniform(-180, 180),
+            roll=self._rng.uniform(-3, 3),
+        )
+
     # -------------------------------------------------------------- mutations
 
     def _start_new_campaign(self, now: datetime) -> None:
-        campaigns = self._state.campaigns
-        next_id = max(c["id"] for c in campaigns) + 1
-        campaigns.append(self._new_campaign(next_id, now))
-        del campaigns[:-MAX_CAMPAIGN_HISTORY]
+        """Messages carry only the current campaign: a new one replaces it."""
+        self._state.campaign = self._new_campaign(self._state.campaign["id"] + 1, now)
 
     def _rename_band(self, _now: datetime) -> None:
         band_id = self._rng.choice(list(self._state.bands))
@@ -214,57 +236,63 @@ class HabitatSimulator:
             return
         del landmarks[self._rng.choice(list(landmarks))]
 
-    # Tethers: -1 slots are dummies. Assigning one gives the tether and one craft the same
-    # number (TetherRef == craft Tether); the list grows, shrinks and reorders over time.
+    # Slots: a tether is assigned a ref first; a craft can then link to it and appears in the
+    # same slot with the same number. Pairs are added, removed and moved together.
 
-    def _assigned_tethers(self) -> list[Tether]:
-        return [t for t in self._state.tethers if t.ref != UNASSIGNED_TETHER]
-
-    def _craft_linked_to(self, ref: int) -> Craft | None:
-        label = str(ref)
-        return next((c for c in self._state.craft if c.tether_label == label), None)
+    def _pick_slot(self, condition: Callable[[Slot], bool]) -> Slot | None:
+        candidates = [slot for slot in self._state.slots if condition(slot)]
+        return self._rng.choice(candidates) if candidates else None
 
     def _assign_tether(self, _now: datetime) -> None:
-        unlinked = [c for c in self._state.craft if c.tether_label == UNLINKED_CRAFT]
-        if not unlinked:
+        slot = self._pick_slot(lambda s: not s.is_assigned)
+        if slot is None:
             return
-        used = {t.ref for t in self._assigned_tethers()}
-        ref = self._rng.choice([r for r in range(1, MAX_TETHER_REF + 1) if r not in used])
-        tether = Tether(ref, self._rng.randint(0, 3), self._rng.randint(1, 4))
-        tethers = self._state.tethers
-        dummies = [i for i, t in enumerate(tethers) if t.ref == UNASSIGNED_TETHER]
-        if dummies and self._rng.random() < 0.7:
-            tethers[self._rng.choice(dummies)] = tether
-        else:
-            tethers.insert(self._rng.randint(0, len(tethers)), tether)
-        self._rng.choice(unlinked).tether_label = str(ref)
+        used = {s.ref for s in self._state.slots if s.is_assigned}
+        slot.ref = self._rng.choice([r for r in range(1, MAX_TETHER_REF + 1) if r not in used])
+        slot.aux, slot.type = self._rng.randint(0, 3), self._rng.randint(1, 4)
+
+    def _link_craft(self, _now: datetime) -> None:
+        slot = self._pick_slot(lambda s: s.is_assigned and s.craft is None)
+        if slot is not None:
+            slot.craft = self._new_craft()
+
+    def _unlink_craft(self, _now: datetime) -> None:
+        slot = self._pick_slot(lambda s: s.craft is not None)
+        if slot is not None:
+            self._drop_craft(slot)
 
     def _release_tether(self, _now: datetime) -> None:
-        assigned = self._assigned_tethers()
-        if not assigned:
-            return
-        tether = self._rng.choice(assigned)
-        craft = self._craft_linked_to(tether.ref)
-        if craft is not None:
-            craft.tether_label = UNLINKED_CRAFT
-        tethers = self._state.tethers
-        if len(tethers) > 1 and self._rng.random() < 0.5:
-            tethers.remove(tether)
-        else:
-            tether.ref, tether.aux, tether.type = UNASSIGNED_TETHER, 0, 0
+        slot = self._pick_slot(lambda s: s.is_assigned)
+        if slot is not None:
+            self._drop_craft(slot)
+            slot.ref, slot.aux, slot.type = DUMMY, 0, 0
 
     def _retune_tether(self, _now: datetime) -> None:
-        assigned = self._assigned_tethers()
-        if assigned:
-            tether = self._rng.choice(assigned)
-            tether.aux = self._rng.randint(0, 3)
-            tether.type = self._rng.randint(1, 4)
+        slot = self._pick_slot(lambda s: s.is_assigned)
+        if slot is not None:
+            slot.aux, slot.type = self._rng.randint(0, 3), self._rng.randint(1, 4)
 
-    def _move_tether(self, _now: datetime) -> None:
-        tethers = self._state.tethers
-        if len(tethers) > 1:
-            tether = tethers.pop(self._rng.randrange(len(tethers)))
-            tethers.insert(self._rng.randint(0, len(tethers)), tether)
+    def _move_slot(self, _now: datetime) -> None:
+        slots = self._state.slots
+        if len(slots) > 1:
+            slot = slots.pop(self._rng.randrange(len(slots)))
+            slots.insert(self._rng.randint(0, len(slots)), slot)
+
+    def _add_slot(self, _now: datetime) -> None:
+        slots = self._state.slots
+        if len(slots) < MAX_SLOTS:
+            slots.insert(self._rng.randint(0, len(slots)), Slot())
+
+    def _remove_slot(self, _now: datetime) -> None:
+        slots = self._state.slots
+        empty = [slot for slot in slots if not slot.is_assigned]
+        if len(slots) > MIN_SLOTS and empty:
+            slots.remove(self._rng.choice(empty))
+
+    def _drop_craft(self, slot: Slot) -> None:
+        if slot.craft is not None:
+            self._state.used_hull_ids.discard(slot.craft.hull_id)
+            slot.craft = None
 
     def _move_interest_center(self, now: datetime) -> None:
         self._state.interest_center = self._new_interest_center(now)
@@ -273,12 +301,28 @@ class HabitatSimulator:
         self._state.habitat_up = 1 - self._state.habitat_up
 
     def _drift_craft(self) -> None:
-        for craft in self._state.craft:
-            craft.lat += self._rng.uniform(-0.001, 0.001)
-            craft.lon += self._rng.uniform(-0.001, 0.001)
-            craft.roll = self._rng.uniform(-3, 3)
+        for slot in self._state.slots:
+            if slot.craft is not None:
+                slot.craft.lat += self._rng.uniform(-0.001, 0.001)
+                slot.craft.lon += self._rng.uniform(-0.001, 0.001)
+                slot.craft.roll = self._rng.uniform(-3, 3)
 
     # -------------------------------------------------------------- rendering
+
+    @staticmethod
+    def _render_craft(slot: Slot) -> Payload:
+        craft = slot.craft
+        if craft is None:
+            return dict(DUMMY_CRAFT)
+        return {
+            "CraftClass": craft.craft_class,
+            "HullId": craft.hull_id,
+            "Tether": slot.ref,
+            "lat": craft.lat,
+            "long": craft.lon,
+            "Roll": craft.roll,
+            "ModuleId": craft.module_id,
+        }
 
     def _render(self, now: datetime) -> Payload:
         """Build a fresh payload; it shares no objects with the mutable state."""
@@ -296,23 +340,12 @@ class HabitatSimulator:
                 "sifters": {"TIDE": self._rng.randint(0, 1), "PLUME": self._rng.randint(0, 1)},
                 "suite_path": "code\\seafloor_main",
                 "suite_version": "12_12_0.txt",
-                "campaigns": [dict(campaign) for campaign in state.campaigns],
-                "craft": [
-                    {
-                        "CraftClass": craft.craft_class,
-                        "HullId": craft.hull_id,
-                        "Tether": craft.tether_label,
-                        "lat": craft.lat,
-                        "long": craft.lon,
-                        "Roll": craft.roll,
-                        "ModuleId": craft.module_id,
-                    }
-                    for craft in state.craft
-                ],
+                "campaigns": [dict(state.campaign)],
+                "craft": [self._render_craft(slot) for slot in state.slots],
                 "habitat_up": state.habitat_up,
                 "tethers": [
-                    {"TetherRef": t.ref, "aux": t.aux, "TetherType": t.type}
-                    for t in state.tethers
+                    {"TetherRef": slot.ref, "aux": slot.aux, "TetherType": slot.type}
+                    for slot in state.slots
                 ],
                 "interest_center": dict(state.interest_center),
                 "filters": {
