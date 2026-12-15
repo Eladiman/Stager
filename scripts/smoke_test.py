@@ -26,7 +26,11 @@ MIN_SENDS_PER_GENERATOR = 2
 
 def compose(*args: str, check: bool = True) -> str:
     result = subprocess.run(
-        ["docker", "compose", *args], capture_output=True, text=True, check=False
+        ["docker", "compose", *args],
+        capture_output=True,
+        encoding="utf-8",  # docker output is UTF-8; Windows would decode it as cp1252
+        errors="replace",
+        check=False,
     )
     if check and result.returncode != 0:
         raise RuntimeError(f"docker compose {' '.join(args)} failed:\n{result.stderr}")
