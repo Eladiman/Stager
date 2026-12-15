@@ -30,7 +30,7 @@ Environment variables:
     out_of_order mode:
     OUT_OF_ORDER_PROBABILITY    0.2   chance a message is held and sent after the next one
 
-    PAYLOAD_TIMEZONE            Asia/Jerusalem   zone of the wall-clock timestamp / captured_at
+    PAYLOAD_TIMEZONE            Asia/Jerusalem   zone of timestamp / captured_at (sent with offset)
 
     SEED                        optional, makes the random stream reproducible
     LOG_LEVEL                   INFO logs every sent message; WARNING keeps high-rate runs quiet
