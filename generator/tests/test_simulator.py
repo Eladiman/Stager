@@ -1,10 +1,7 @@
 import random
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 from habitat_generator.simulator import DUMMY, DUMMY_CRAFT, HabitatSimulator
-
-ISRAEL = ZoneInfo("Asia/Jerusalem")
 
 
 class FakeClock:
@@ -30,9 +27,8 @@ def test_payload_has_expected_shape():
     assert payload["target_habitat"] == "habitat_05"
     assert payload["stale_flag"] is False
     # 13:13 UTC in November is 15:13 in Israel (UTC+2)
-    assert payload["timestamp"] == "2026-11-19T15:13:29.103036"
-    local = fixed.astimezone(ISRAEL).replace(tzinfo=None)
-    assert datetime.fromisoformat(payload["captured_at"]) > local
+    assert payload["timestamp"] == "2026-11-19T15:13:29.103036+02:00"
+    assert datetime.fromisoformat(payload["captured_at"]) > fixed
     assert set(payload["data"]) == {
         "active_band", "available_bands", "sifters", "suite_path", "suite_version",
         "campaigns", "craft", "habitat_up", "tethers", "interest_center",
@@ -87,13 +83,13 @@ def test_same_seed_gives_same_stream():
 def test_summer_timestamps_use_israel_daylight_time():
     july = datetime(2026, 7, 1, 9, 0, 0, tzinfo=timezone.utc)
     payload = HabitatSimulator("habitat_05", random.Random(7), 0.0, lambda: july).next_payload()
-    assert payload["timestamp"] == "2026-07-01T12:00:00.000000"  # UTC+3
+    assert payload["timestamp"] == "2026-07-01T12:00:00.000000+03:00"
 
 
 def test_timestamp_zone_is_configurable():
     fixed = datetime(2026, 11, 19, 13, 13, 29, tzinfo=timezone.utc)
     simulator = HabitatSimulator("habitat_05", random.Random(7), 0.0, lambda: fixed, timezone.utc)
-    assert simulator.next_payload()["timestamp"] == "2026-11-19T13:13:29.000000"
+    assert simulator.next_payload()["timestamp"] == "2026-11-19T13:13:29.000000+00:00"
 
 
 def run_slots(seed: int, messages: int):
@@ -138,3 +134,15 @@ def test_slots_go_through_every_state():
     assert states == {"empty", "assigned", "linked"}
     assert len(lengths) > 1, "slots are added and removed"
     assert moved, "a tether (with its craft) changes position"
+
+
+def test_repeated_summer_time_hour_is_unambiguous():
+    # Israel summer time ends on 2026-10-25 at 02:00 local: 01:30 happens twice.
+    first = datetime(2026, 10, 24, 22, 30, tzinfo=timezone.utc)
+    second = first + timedelta(hours=1)
+    stamps = [
+        HabitatSimulator("habitat_05", random.Random(7), 0.0, lambda m=m: m).next_payload()["timestamp"]
+        for m in (first, second)
+    ]
+    assert stamps == ["2026-10-25T01:30:00.000000+03:00", "2026-10-25T01:30:00.000000+02:00"]
+    assert [datetime.fromisoformat(s) for s in stamps] == [first, second]

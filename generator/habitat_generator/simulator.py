@@ -54,9 +54,13 @@ def epoch_ms(moment: datetime) -> int:
     return int(moment.timestamp() * 1000)
 
 
-def wall_time(moment: datetime, zone: tzinfo, timespec: str) -> str:
-    """Render like the source system: local wall time in `zone` without an offset."""
-    return moment.astimezone(zone).replace(tzinfo=None).isoformat(timespec=timespec)
+def local_time(moment: datetime, zone: tzinfo, timespec: str) -> str:
+    """Local time in `zone` with its UTC offset, e.g. 2026-12-15T16:39:25.685997+02:00.
+
+    The offset makes the moment exact: no zone guessing, and the repeated hour when summer
+    time ends is unambiguous (+03:00 the first time, +02:00 the second).
+    """
+    return moment.astimezone(zone).isoformat(timespec=timespec)
 
 
 @dataclass
@@ -330,7 +334,7 @@ class HabitatSimulator:
         captured_at = now + timedelta(milliseconds=self._rng.randint(200, 8000))
         return {
             "status": "success",
-            "timestamp": wall_time(now, self._zone, "microseconds"),
+            "timestamp": local_time(now, self._zone, "microseconds"),
             "counter": self._counter,
             "data": {
                 "active_band": state.active_band,
@@ -359,5 +363,5 @@ class HabitatSimulator:
             },
             "target_habitat": self._habitat_id,
             "stale_flag": False,
-            "captured_at": wall_time(captured_at, self._zone, "milliseconds"),
+            "captured_at": local_time(captured_at, self._zone, "milliseconds"),
         }
