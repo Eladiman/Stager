@@ -1,0 +1,85 @@
+# Stager architecture
+
+The stager reads habitat telemetry from Kafka and writes it to PostgreSQL + TimescaleDB:
+event-driven interval tables only when something changes, time-series hypertables for every message.
+
+## Layers
+
+The package is organized by layer ("ports and adapters" / hexagonal). The domain is in the middle and knows
+nothing about Kafka or the database; adapters sit at the edges; the pipeline wires them together.
+
+```
+stager/
+├── __main__.py      composition root: the CLI commands (`python -m stager migrate`)
+├── config.py        settings from environment variables (12-factor)
+├── domain/          the core: value objects and pure rules — no I/O
+│   └── snapshot.py      Snapshot, EventState, rows
+├── parsing/         anti-corruption layer: producer JSON in, domain out
+│   ├── messages.py      wire-format Pydantic models (producer field names)
+│   ├── timeparse.py     timestamp / captured_at rules
+│   └── parser.py        parse_message → Snapshot, or InvalidMessage
+├── persistence/     PostgreSQL / TimescaleDB adapter
+│   ├── migrator.py      applies migrations/NNN_*.sql once, in order
+│   └── storage.py       retention, compression, prune job
+├── messaging/       Kafka adapter                     (planned: consumer, offsets)
+└── pipeline/        orchestration over time           (planned: buffer, processor, watchdog)
+```
+
+Planned additions: `domain/diff.py` (step 3), `domain/ordering.py` and `persistence/repository.py` (step 4),
+`pipeline/buffer.py` and `messaging/offsets.py` (step 5), `messaging/consumer.py` (step 6),
+`pipeline/watchdog.py` (step 7).
+
+## The dependency rule
+
+Imports point inward only:
+
+```
+messaging ───┐
+pipeline ────┼──► domain ◄── parsing
+persistence ─┘
+```
+
+- `domain` imports nothing from other stager packages.
+- `parsing` and `persistence` import `domain`, never each other or `messaging`/`pipeline`.
+- Only `pipeline` and `__main__.py` combine several layers.
+
+So the business rules can be read and tested without a database or a broker, and an adapter can be replaced
+without touching them.
+
+## Conventions
+
+| Topic | Convention |
+|---|---|
+| Module names | nouns, `snake_case` (`migrator.py`, `parser.py`); functions are verbs (`migrate`, `parse_message`) |
+| Public API | each package's `__init__.py` exports its public names; other layers import from the package (`from stager.parsing import parse_message`) |
+| Private names | a leading `_` (`_slots`) means "used only in this module" |
+| Immutability | domain objects are frozen dataclasses with tuples and read-only mappings |
+| Errors | each layer raises its own error type (`InvalidMessage`); other exceptions are bugs and must surface |
+| Logging | `logger = logging.getLogger(__name__)` in every module |
+| Types | type hints on every function signature |
+
+## Tests
+
+Tests mirror the source tree, and the folder decides the kind of test:
+
+```
+tests/
+├── conftest.py          shared fixtures (the real Kafka message); marks tests/integration as `integration`
+├── fixtures/            real messages captured from Kafka
+├── unit/                fast, no I/O — run anywhere
+│   ├── parsing/         test_parser.py, test_timeparse.py
+│   └── persistence/     test_migrator.py (migration files only)
+└── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
+    ├── conftest.py      one fresh database per test
+    └── persistence/     test_migrator.py, test_storage.py
+```
+
+`tests/<kind>/<package>/test_<module>.py` tests `stager/<package>/<module>.py`.
+No database mocks: integration tests use a real TimescaleDB.
+
+```powershell
+python -m pytest                      # unit tests; integration tests are skipped
+$env:STAGER_TEST_DATABASE_URL = "postgresql://stager:stager@localhost:5432/postgres"
+python -m pytest                      # everything
+python -m pytest tests/unit           # only the fast ones
+```

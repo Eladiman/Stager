@@ -12,7 +12,7 @@ from datetime import timedelta
 
 import asyncpg
 
-logger = logging.getLogger("stager.storage")
+logger = logging.getLogger(__name__)
 
 HYPERTABLES = ("craft_telemetry", "tether_telemetry", "habitat_telemetry", "root_snapshots")
 PRUNE_PROCEDURE = "prune_closed_intervals"

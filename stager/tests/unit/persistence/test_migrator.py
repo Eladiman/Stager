@@ -1,6 +1,6 @@
 import pytest
 
-from stager.migrate import MIGRATIONS_DIR, discover
+from stager.persistence.migrator import MIGRATIONS_DIR, discover
 
 
 def write(directory, name, sql="SELECT 1;"):

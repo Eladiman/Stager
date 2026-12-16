@@ -15,9 +15,9 @@ from pathlib import Path
 
 import asyncpg
 
-logger = logging.getLogger("stager.migrate")
+logger = logging.getLogger(__name__)
 
-MIGRATIONS_DIR = Path(__file__).resolve().parent.parent / "migrations"
+MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"  # stager/persistence/ → project root
 MIGRATION_LOCK_KEY = 0x5354_4147_4552_4D47  # "STAGERMG"
 FILE_NAME = re.compile(r"^(?P<version>\d{3})_[a-z0-9_]+\.sql$")
 

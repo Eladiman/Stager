@@ -1,11 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
-import pytest
-
-from stager.migrate import migrate
-from stager.storage import HYPERTABLES, PRUNE_PROCEDURE, apply_storage_policies
-
-pytestmark = pytest.mark.integration
+from stager.persistence.migrator import migrate
+from stager.persistence.storage import HYPERTABLES, PRUNE_PROCEDURE, apply_storage_policies
 
 WEEK = timedelta(days=7)
 HOUR = timedelta(hours=1)

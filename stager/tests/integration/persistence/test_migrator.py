@@ -4,9 +4,7 @@ from datetime import datetime, timezone
 import asyncpg
 import pytest
 
-from stager.migrate import MIGRATIONS_DIR, discover, migrate
-
-pytestmark = pytest.mark.integration
+from stager.persistence.migrator import MIGRATIONS_DIR, discover, migrate
 
 EVENT_TABLES = {"campaign_events", "interest_center_events", "available_band_events", "landmark_events"}
 HYPERTABLES = {"craft_telemetry", "tether_telemetry", "habitat_telemetry", "root_snapshots"}
