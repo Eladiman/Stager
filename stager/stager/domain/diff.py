@@ -52,6 +52,14 @@ NOTHING_OPEN = EventState(
 )  # a habitat never seen, or one just closed as stale: the next message opens everything
 
 
+@dataclass(frozen=True)
+class OpenState:
+    """What is open for a habitat, as of the database's `state_version`."""
+
+    version: int
+    state: EventState
+
+
 def diff_state(old: EventState, new: EventState) -> tuple[Change, ...]:
     """The changes from `old` to `new`: every Close first, then every Open.
 
