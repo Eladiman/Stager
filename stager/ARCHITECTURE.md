@@ -14,7 +14,8 @@ stager/
 ├── config.py        settings from environment variables (12-factor)
 ├── domain/          the core: value objects and pure rules — no I/O
 │   ├── snapshot.py      Snapshot, EventState, rows
-│   └── diff.py          open state vs new state → Close / Open changes
+│   ├── diff.py          open state vs new state → Close / Open changes
+│   └── ordering.py      in order / late / duplicate / clock back, lost messages, silence
 ├── parsing/         anti-corruption layer: producer JSON in, domain out
 │   ├── messages.py      wire-format Pydantic models (producer field names)
 │   ├── timeparse.py     timestamp / captured_at rules
@@ -26,7 +27,7 @@ stager/
 └── pipeline/        orchestration over time           (planned: buffer, processor, watchdog)
 ```
 
-Planned additions: `domain/ordering.py` and `persistence/repository.py` (step 4),
+Planned additions: `persistence/entities.py`, `persistence/repository.py` and `pipeline/cache.py` (step 4),
 `pipeline/buffer.py` and `messaging/offsets.py` (step 5), `messaging/consumer.py` (step 6),
 `pipeline/watchdog.py` (step 7).
 
@@ -68,7 +69,7 @@ tests/
 ├── conftest.py          shared fixtures (the real Kafka message); marks tests/integration as `integration`
 ├── fixtures/            real messages captured from Kafka
 ├── unit/                fast, no I/O — run anywhere
-│   ├── domain/          test_diff.py
+│   ├── domain/          test_diff.py, test_ordering.py
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   └── persistence/     test_migrator.py (migration files only)
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
