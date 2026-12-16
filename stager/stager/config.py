@@ -9,6 +9,11 @@ Environment variables:
                             N = delete hypertable data and closed event intervals older than N days.
     CHUNK_INTERVAL_HOURS    168 (7 days). Size of new hypertable chunks; retention drops whole
                             chunks, so keep it well below RETENTION_DAYS (e.g. 1 hour for 1 day).
+
+    ingestion:
+    ENABLE_RAW_SNAPSHOTS    true. Also store each message as received in root_snapshots.
+    STALE_AFTER_SECONDS     30. A habitat silent for longer is closed as stale: its open intervals
+                            end at its last message.
 """
 from __future__ import annotations
 
@@ -27,6 +32,9 @@ class Settings(BaseSettings):
     retention_days: int | None = Field(default=None, ge=1)
     chunk_interval_hours: int = Field(default=7 * 24, ge=1)
 
+    enable_raw_snapshots: bool = True
+    stale_after_seconds: int = Field(default=30, ge=1)
+
     @property
     def retention(self) -> timedelta | None:
         return None if self.retention_days is None else timedelta(days=self.retention_days)
@@ -34,3 +42,7 @@ class Settings(BaseSettings):
     @property
     def chunk_interval(self) -> timedelta:
         return timedelta(hours=self.chunk_interval_hours)
+
+    @property
+    def stale_after(self) -> timedelta:
+        return timedelta(seconds=self.stale_after_seconds)
