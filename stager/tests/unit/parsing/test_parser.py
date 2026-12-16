@@ -1,26 +1,22 @@
-"""Parser tests. The fixture is a real generator message from Kafka with all three slot states:
-slot 0 assigned (tether 102, placeholder craft), slot 1 empty, slot 2 linked (tether 242 + craft 279).
+"""Parser tests on the real message from `tests/fixtures` (see the `habitat_message` fixture).
 
 Each test takes a fresh copy of it, changes what it needs directly, and parses it.
 """
-import copy
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 
 import pytest
 
-from stager.parser import InvalidMessage, parse_message
-from stager.snapshot import Campaign, CraftRow, InterestCenter, Landmark, TetherRow
+from stager.domain import Campaign, CraftRow, InterestCenter, Landmark, TetherRow
+from stager.parsing import InvalidMessage, parse_message
 
-FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "habitat_01_message.json").read_text())
 PLACEHOLDER = {"CraftClass": "NARWAL", "HullId": 0, "Tether": -1, "lat": 0, "long": 0, "Roll": 0, "ModuleId": 0}
 
 
 @pytest.fixture
-def msg() -> dict:
+def msg(habitat_message: dict) -> dict:
     """A fresh, editable copy of the real message."""
-    return copy.deepcopy(FIXTURE)
+    return habitat_message
 
 
 def parse(payload: dict, key: str | None = "habitat_01"):

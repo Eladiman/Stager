@@ -11,8 +11,7 @@ import asyncio
 import logging
 
 from stager.config import Settings
-from stager.migrate import connect_with_retry, migrate
-from stager.storage import apply_storage_policies
+from stager.persistence import apply_storage_policies, connect_with_retry, migrate
 
 
 async def migrate_and_configure(settings: Settings) -> None:

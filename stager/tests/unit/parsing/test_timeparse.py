@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from stager.timeparse import parse_captured_at, parse_event_time
+from stager.parsing.timeparse import parse_captured_at, parse_event_time
 
 ISRAEL_WINTER = timezone(timedelta(hours=2))
 

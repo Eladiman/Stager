@@ -14,8 +14,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from stager.messages import RawCraft, RawData, RawInterestCenter, RawMessage
-from stager.snapshot import (
+from stager.domain import (
     Campaign,
     CraftRow,
     EventState,
@@ -25,7 +24,8 @@ from stager.snapshot import (
     Snapshot,
     TetherRow,
 )
-from stager.timeparse import parse_captured_at, parse_event_time
+from stager.parsing.messages import RawCraft, RawData, RawInterestCenter, RawMessage
+from stager.parsing.timeparse import parse_captured_at, parse_event_time
 
 UNASSIGNED_TETHER = -1
 PLACEHOLDER_CRAFT_TETHERS = {-1, "-1", "Stub"}  # a slot's placeholder craft (no link)
