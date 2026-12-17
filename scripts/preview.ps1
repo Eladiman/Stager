@@ -56,8 +56,9 @@ Invoke-Step "Build and start the stack" { & $python scripts/smoke_test.py --all-
 Invoke-Step "Stager unit and integration tests" {
     & $python -m pip install -q -r stager/requirements-dev.txt
     $env:STAGER_TEST_DATABASE_URL = "postgresql://stager:stager@localhost:5432/postgres"
+    $env:STAGER_TEST_KAFKA_BOOTSTRAP = "localhost:9094"
     Push-Location stager
-    try { & $python -m pytest -q -rs } finally { Pop-Location; Remove-Item Env:STAGER_TEST_DATABASE_URL }
+    try { & $python -m pytest -q -rs } finally { Pop-Location; Remove-Item Env:STAGER_TEST_DATABASE_URL, Env:STAGER_TEST_KAFKA_BOOTSTRAP }
 }
 
 $url = "http://localhost:8080/ui/clusters/dev/all-topics/habitat.telemetry"

@@ -27,6 +27,8 @@ stager/
 │   ├── timeseries.py    registry: time-series table → columns, insert SQL
 │   └── repository.py    one message = one transaction, a savepoint per part
 ├── messaging/       Kafka adapter
+│   ├── consumer.py      KIP-848 group member: consume → processor, pause/resume, commit; rebalance
+│   ├── dead_letter.py   invalid messages to the DLQ topic, unchanged, with the reason in headers
 │   └── offsets.py       per partition: commit only up to the lowest unfinished message
 └── pipeline/        orchestration over time
     ├── cache.py         each habitat's open state, trusted only while its version matches the database
@@ -35,8 +37,7 @@ stager/
                          retries a failed write, says when to pause and resume a partition
 ```
 
-Planned additions: `messaging/consumer.py` (step 6),
-`pipeline/watchdog.py` (step 7).
+Planned additions: the `run` command (step 6c), `pipeline/watchdog.py` (step 7).
 
 ## The dependency rule
 
@@ -81,12 +82,14 @@ tests/
 ├── unit/                fast, no I/O — run anywhere
 │   ├── test_config.py
 │   ├── domain/          test_diff.py, test_ordering.py
-│   ├── messaging/       test_offsets.py
+│   ├── messaging/       test_consumer.py, test_dead_letter.py, test_offsets.py
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
 │   └── pipeline/        test_buffer.py, test_cache.py
-└── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
+└── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL) and Kafka (STAGER_TEST_KAFKA_BOOTSTRAP);
+                         skipped without them
     ├── conftest.py      one fresh database per test
+    ├── messaging/       test_consumer.py (real stager pods against real Kafka)
     ├── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
     └── pipeline/        test_processor.py
 ```
