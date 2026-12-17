@@ -61,6 +61,10 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Dev only: KIP-848 members heartbeat every 1 s (default 5 s), so a new or leaving stager
+      # gets or gives up partitions within about a second. Production keeps the broker defaults.
+      KAFKA_GROUP_CONSUMER_HEARTBEAT_INTERVAL_MS: 1000
+      KAFKA_GROUP_CONSUMER_MIN_HEARTBEAT_INTERVAL_MS: 1000
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
