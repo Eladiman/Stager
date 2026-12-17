@@ -1,7 +1,7 @@
 """Repository tests on a real TimescaleDB: exactly which rows one message writes.
 
 Messages are the real fixture with a chosen counter and time (seconds after the fixture's timestamp).
-`Station` plays the future caller: it keeps the cache the way the pipeline will.
+`Station` plays the future caller: repository plus the real OpenStateCache, the way the pipeline will.
 """
 import copy
 import json
@@ -10,10 +10,11 @@ from datetime import datetime, timedelta, timezone
 import asyncpg
 import pytest
 
-from stager.domain import OpenState, Verdict
+from stager.domain import Verdict
 from stager.parsing import parse_message
+from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
-from stager.persistence.repository import IngestResult, Repository
+from stager.pipeline import OpenStateCache
 
 WHALES = 1414962377  # a landmark id in the fixture message
 EVENT_TABLES = ("campaign_events", "interest_center_events", "available_band_events", "landmark_events")
@@ -26,12 +27,12 @@ def at(t: float) -> datetime:
 
 
 class Station:
-    """Sends messages for one habitat and keeps its cache like the pipeline will (one pod)."""
+    """Sends messages for one habitat through the repository and a pod's cache, as the pipeline will."""
 
     def __init__(self, repository: Repository, base: dict) -> None:
         self.repository = repository
         self.base = base
-        self.cached: OpenState | None = None
+        self.cache = OpenStateCache()
 
     def message(self, counter: int, t: float) -> dict:
         message = copy.deepcopy(self.base)
@@ -41,11 +42,8 @@ class Station:
 
     async def send(self, message: dict) -> IngestResult:
         snapshot = parse_message(message["target_habitat"], json.dumps(message))
-        result = await self.repository.ingest(snapshot, self.cached)
-        if result.events_failed:
-            self.cached = None
-        elif result.open_state is not None:
-            self.cached = result.open_state
+        result = await self.repository.ingest(snapshot, self.cache.get(snapshot.habitat_id))
+        self.cache.record(snapshot.habitat_id, result)
         return result
 
     async def ping(self, counter: int, t: float) -> IngestResult:
