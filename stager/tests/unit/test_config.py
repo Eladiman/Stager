@@ -43,6 +43,28 @@ def test_in_flight_limit(monkeypatch):
         Settings()
 
 
+def test_kafka_defaults(monkeypatch):
+    for name in ("KAFKA_BOOTSTRAP_SERVERS", "KAFKA_TOPIC", "KAFKA_DLQ_TOPIC", "KAFKA_GROUP_ID",
+                 "COMMIT_INTERVAL_SECONDS", "DATABASE_POOL_SIZE", "SHUTDOWN_GRACE_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    settings = Settings()
+    assert (settings.kafka_topic, settings.kafka_dlq_topic, settings.kafka_group_id) == (
+        "habitat.telemetry", "habitat.telemetry.dlq", "stager",
+    )
+    assert (settings.commit_interval_seconds, settings.database_pool_size, settings.shutdown_grace_seconds) == (
+        1.0, 10, 20.0,
+    )
+
+
+@pytest.mark.parametrize(
+    "name", ["COMMIT_INTERVAL_SECONDS", "DATABASE_POOL_SIZE", "SHUTDOWN_GRACE_SECONDS"]
+)
+def test_runtime_limits_must_be_positive(monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_stale_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("STALE_AFTER_SECONDS", "0")
     with pytest.raises(ValidationError):

@@ -25,14 +25,19 @@ FAST_RETRY = Retry(first=0.05, limit=0.05)
 
 
 class Spy:
-    """The real repository, recording each written (habitat, counter, verdict); fails its first `fail` writes."""
+    """The real repository, recording each written (habitat, counter, verdict); fails its first `fail` writes,
+    and can take `delay` seconds per write so that a write is in progress at a known moment."""
 
-    def __init__(self, repository: Repository, fail: int = 0) -> None:
+    def __init__(self, repository: Repository, fail: int = 0, delay: float = 0.0) -> None:
         self.repository = repository
         self.fail = fail
+        self.delay = delay
+        self.started = 0
         self.written: list[tuple[str, int, Verdict]] = []
 
     async def ingest(self, snapshot, cached) -> IngestResult:
+        self.started += 1
+        await asyncio.sleep(self.delay)
         if self.fail:
             self.fail -= 1
             raise ConnectionError("database unreachable")
@@ -49,10 +54,10 @@ class Spy:
 
 class DeadLetters:
     def __init__(self) -> None:
-        self.received: list[tuple[object, str]] = []
+        self.received: list[tuple[int, int, object, str]] = []
 
-    async def __call__(self, key, value, reason: str) -> None:
-        self.received.append((key, reason))
+    async def __call__(self, partition: int, offset: int, key, value, reason: str) -> None:
+        self.received.append((partition, offset, key, reason))
 
 
 @pytest.fixture
@@ -191,7 +196,7 @@ async def test_invalid_message_is_dead_lettered_and_done(repository, make, dead_
 
     await processor.submit(0, 7, "habitat_01", b"not json")
 
-    assert len(dead_letters.received) == 1 and dead_letters.received[0][0] == "habitat_01"
+    assert [received[:3] for received in dead_letters.received] == [(0, 7, "habitat_01")]
     assert (processor.committable(0), spy.written) == (8, [])
 
 
@@ -246,3 +251,79 @@ async def test_close_stops_workers_and_a_later_message_starts_one_again(reposito
     await eventually(settled(processor))
 
     assert spy.counters() == [10, 11]
+
+
+# ----------------------------------------------------------------------------- release (partitions moved away)
+
+
+async def test_release_finishes_the_write_in_progress(repository, make, send):
+    spy = Spy(repository, delay=0.3)
+    processor = make(spy)
+    await send(processor, 10)
+    await eventually(lambda: spy.started == 1)
+
+    assert await processor.release([0], grace=5.0) == {0: 11}
+    assert spy.counters() == [10]
+
+
+async def test_release_drops_held_messages_and_leaves_them_to_kafka(repository, make, send):
+    spy = Spy(repository)
+    processor = make(spy, hold=10.0)
+    await send(processor, 10)
+    await eventually(settled(processor))
+    await send(processor, 12)  # waits for #11
+
+    assert await processor.release([0], grace=5.0) == {0: 12}
+    assert spy.counters() == [10]
+    assert (processor.unfinished(0), processor.committable(0)) == (0, None)
+
+
+async def test_release_leaves_other_partitions_running(repository, make, send):
+    spy = Spy(repository)
+    processor = make(spy)
+    await send(processor, 10)
+    await send(processor, 40, habitat="habitat_02")
+    await eventually(settled(processor, 0, 1))
+
+    await processor.release([0], grace=5.0)
+    await send(processor, 41, habitat="habitat_02")
+    await eventually(settled(processor, 1))
+
+    assert spy.counters("habitat_02") == [40, 41]
+
+
+async def test_release_cancels_a_stuck_write_after_the_grace(repository, make, send):
+    spy = Spy(repository, fail=10**6)
+    processor = make(spy)
+    await send(processor, 10)
+    await eventually(lambda: "habitat_01" in processor.stuck)
+
+    started = time.monotonic()
+    assert await processor.release([0], grace=0.2) == {0: 10}
+    assert time.monotonic() - started < 1.0
+    assert spy.written == [] and processor.stuck == frozenset()
+
+
+async def test_released_partition_can_come_back(repository, make, send):
+    spy = Spy(repository)
+    processor = make(spy, hold=10.0)
+    await send(processor, 10)
+    await eventually(settled(processor))
+    await processor.release([0], grace=5.0)
+
+    await send(processor, 12)  # seeded again from the database (#10): waits for #11
+    await asyncio.sleep(0.1)
+    assert spy.counters() == [10]
+    await send(processor, 11)
+    await eventually(settled(processor))
+    assert spy.counters() == [10, 11, 12]
+
+
+async def test_close_lets_the_write_in_progress_finish(repository, make, send):
+    spy = Spy(repository, delay=0.3)
+    processor = make(spy)
+    await send(processor, 10)
+    await eventually(lambda: spy.started == 1)
+
+    await processor.close(grace=5.0)
+    assert spy.counters() == [10]
