@@ -86,8 +86,10 @@ tests/
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
 │   └── pipeline/        test_buffer.py, test_cache.py
-└── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
+└── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL) and Kafka (STAGER_TEST_KAFKA_BOOTSTRAP);
+                         skipped without them
     ├── conftest.py      one fresh database per test
+    ├── messaging/       test_consumer.py (real stager pods against real Kafka)
     ├── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
     └── pipeline/        test_processor.py
 ```
