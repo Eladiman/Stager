@@ -1,5 +1,9 @@
-"""Database fixtures: each test gets its own empty database on the TimescaleDB server
-named by STAGER_TEST_DATABASE_URL, dropped afterwards."""
+"""Integration fixtures.
+
+Database: each test gets its own empty database on the TimescaleDB server named by
+STAGER_TEST_DATABASE_URL, dropped afterwards.
+Kafka: tests that ask for `topics` get a fresh topic (and its dead-letter topic) on the broker named by
+STAGER_TEST_KAFKA_BOOTSTRAP, deleted afterwards; without that variable they are skipped."""
 from __future__ import annotations
 
 import asyncio
@@ -9,8 +13,11 @@ from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
+from confluent_kafka.admin import AdminClient, NewTopic
 
 TEST_DATABASE_URL = os.environ.get("STAGER_TEST_DATABASE_URL")
+TEST_KAFKA_BOOTSTRAP = os.environ.get("STAGER_TEST_KAFKA_BOOTSTRAP")
+TEST_PARTITIONS = 4
 
 
 def with_database(url: str, database: str) -> str:
@@ -50,3 +57,26 @@ async def connection(database_url):
         yield connection
     finally:
         await connection.close()
+
+
+@pytest.fixture
+def kafka_bootstrap() -> str:
+    if not TEST_KAFKA_BOOTSTRAP:
+        pytest.skip("set STAGER_TEST_KAFKA_BOOTSTRAP to run Kafka tests")
+    return TEST_KAFKA_BOOTSTRAP
+
+
+@pytest.fixture
+async def topics(kafka_bootstrap):
+    """A fresh telemetry topic (TEST_PARTITIONS partitions) and its dead-letter topic; deleted after the test."""
+    name = f"stager.test.{uuid.uuid4().hex[:12]}"
+    pair = (name, f"{name}.dlq")
+    admin = AdminClient({"bootstrap.servers": kafka_bootstrap})
+    created = admin.create_topics([NewTopic(pair[0], TEST_PARTITIONS, 1), NewTopic(pair[1], 1, 1)])
+    for future in created.values():
+        await asyncio.to_thread(future.result, 30)
+    try:
+        yield pair
+    finally:
+        for future in admin.delete_topics(list(pair)).values():
+            await asyncio.to_thread(future.result, 30)
