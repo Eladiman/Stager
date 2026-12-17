@@ -33,6 +33,16 @@ def test_reorder_hold(monkeypatch):
         Settings()
 
 
+def test_in_flight_limit(monkeypatch):
+    monkeypatch.delenv("MAX_IN_FLIGHT_PER_PARTITION", raising=False)
+    assert Settings().max_in_flight_per_partition == 1000
+    monkeypatch.setenv("MAX_IN_FLIGHT_PER_PARTITION", "50")
+    assert Settings().max_in_flight_per_partition == 50
+    monkeypatch.setenv("MAX_IN_FLIGHT_PER_PARTITION", "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_stale_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("STALE_AFTER_SECONDS", "0")
     with pytest.raises(ValidationError):

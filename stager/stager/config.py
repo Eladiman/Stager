@@ -15,6 +15,9 @@ Environment variables:
     STALE_AFTER_SECONDS     30. A habitat silent for longer is closed as stale: its open intervals
                             end at its last message.
     REORDER_HOLD_SECONDS    1.5. How long a habitat's next message may wait for a missing earlier one.
+    MAX_IN_FLIGHT_PER_PARTITION
+                            1000. Messages of one partition read but not yet written; reading
+                            pauses at this many and resumes at half.
 """
 from __future__ import annotations
 
@@ -36,6 +39,7 @@ class Settings(BaseSettings):
     enable_raw_snapshots: bool = True
     stale_after_seconds: int = Field(default=30, ge=1)
     reorder_hold_seconds: float = Field(default=1.5, gt=0)
+    max_in_flight_per_partition: int = Field(default=1000, ge=1)
 
     @property
     def retention(self) -> timedelta | None:
