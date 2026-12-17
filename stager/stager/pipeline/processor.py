@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 Key = bytes | str | None
 Value = bytes | str
-DeadLetter = Callable[[Key, Value, str], Awaitable[None]]
+DeadLetter = Callable[[int, int, Key, Value, str], Awaitable[None]]  # partition, offset, key, value, reason
 
 
 class Store(Protocol):
@@ -93,7 +93,7 @@ class Processor:
         try:
             snapshot = parse_message(key, value)
         except InvalidMessage as invalid:
-            await self._dead_letter(key, value, invalid.reason)
+            await self._dead_letter(partition, offset, key, value, invalid.reason)
             self._offsets.done(partition, offset)
             return
         habitat_id = snapshot.habitat_id

@@ -49,10 +49,10 @@ class Spy:
 
 class DeadLetters:
     def __init__(self) -> None:
-        self.received: list[tuple[object, str]] = []
+        self.received: list[tuple[int, int, object, str]] = []
 
-    async def __call__(self, key, value, reason: str) -> None:
-        self.received.append((key, reason))
+    async def __call__(self, partition: int, offset: int, key, value, reason: str) -> None:
+        self.received.append((partition, offset, key, reason))
 
 
 @pytest.fixture
@@ -191,7 +191,7 @@ async def test_invalid_message_is_dead_lettered_and_done(repository, make, dead_
 
     await processor.submit(0, 7, "habitat_01", b"not json")
 
-    assert len(dead_letters.received) == 1 and dead_letters.received[0][0] == "habitat_01"
+    assert [received[:3] for received in dead_letters.received] == [(0, 7, "habitat_01")]
     assert (processor.committable(0), spy.written) == (8, [])
 
 
