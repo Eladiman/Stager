@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -84,6 +84,7 @@ class Processor:
         self._wake: dict[str, asyncio.Event] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._stuck: set[str] = set()
+        self._releasing: set[str] = set()  # habitats whose worker should stop after its current write
         self._partition_of: dict[str, int] = {}  # habitat -> the partition its messages come from
 
     # ------------------------------------------------------------------------- the way in
@@ -125,13 +126,28 @@ class Processor:
         """Read a paused partition again: nothing on it is stuck, and the backlog is down to half."""
         return not self._has_stuck(partition) and self.unfinished(partition) <= self._max_in_flight // 2
 
-    async def close(self) -> None:
-        """Stop every worker. A write cut off mid-transaction rolls back; its offset was never done."""
-        for task in self._workers.values():
-            task.cancel()
-        await asyncio.gather(*self._workers.values(), return_exceptions=True)
-        self._workers.clear()
-        self._wake.clear()
+    async def release(self, partitions: Collection[int], grace: float) -> dict[int, int]:
+        """Hand partitions to another pod: let each of their habitats finish the write in progress (up to
+        `grace` seconds; then it is cancelled and rolls back), drop what they still hold, and return the
+        offsets to commit for those partitions. Held messages were never committed, so the new owner
+        reads them again."""
+        partitions = set(partitions)
+        habitats = [habitat for habitat, partition in self._partition_of.items() if partition in partitions]
+        await self._stop_workers(habitats, grace)
+        final = {p: offset for p in partitions if (offset := self._offsets.committable(p)) is not None}
+        for habitat in habitats:
+            self._forget(habitat)
+        for partition in partitions:
+            self._offsets.forget(partition)
+        return final
+
+    async def close(self, grace: float = 0.0) -> None:
+        """Stop every worker: writes in progress may finish within `grace`, then are cancelled.
+        A write cut off mid-transaction rolls back; its offset was never done."""
+        habitats = list(self._workers)
+        await self._stop_workers(habitats, grace)
+        for habitat in habitats:
+            self._forget(habitat)
 
     # ------------------------------------------------------------------------- internals
 
@@ -161,7 +177,7 @@ class Processor:
 
     async def _run(self, habitat_id: str) -> None:
         wake = self._wake[habitat_id]
-        while True:
+        while habitat_id not in self._releasing:
             item = self._buffer.take(habitat_id, time.monotonic())
             if item is None:
                 await self._sleep(habitat_id, wake)
@@ -195,6 +211,28 @@ class Processor:
         self._stuck.discard(habitat_id)
         self._cache.record(habitat_id, result)
         self._offsets.done(item.partition, item.offset)
+
+    async def _stop_workers(self, habitats: list[str], grace: float) -> None:
+        """Ask the workers to stop after their current write; cancel any still running after `grace`."""
+        tasks = [self._workers[habitat] for habitat in habitats if habitat in self._workers]
+        for habitat in habitats:
+            self._releasing.add(habitat)
+            if habitat in self._wake:
+                self._wake[habitat].set()  # a sleeping worker wakes up and sees it should stop
+        if tasks:
+            _, running = await asyncio.wait(tasks, timeout=grace)
+            for task in running:
+                task.cancel()
+            await asyncio.gather(*running, return_exceptions=True)
+
+    def _forget(self, habitat_id: str) -> None:
+        self._buffer.forget(habitat_id)
+        self._cache.forget(habitat_id)
+        self._partition_of.pop(habitat_id, None)
+        self._stuck.discard(habitat_id)
+        self._releasing.discard(habitat_id)
+        self._wake.pop(habitat_id, None)
+        self._workers.pop(habitat_id, None)
 
     def _has_stuck(self, partition: int) -> bool:
         return any(self._partition_of.get(habitat) == partition for habitat in self._stuck)
