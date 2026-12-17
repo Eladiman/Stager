@@ -1,5 +1,14 @@
 """The core: pure domain logic and value objects. No I/O, and no imports from other stager layers."""
-from stager.domain.diff import NOTHING_OPEN, Change, Close, Entity, Open, diff_keyed, diff_state
+from stager.domain.diff import (
+    NOTHING_OPEN,
+    Change,
+    Close,
+    Entity,
+    Open,
+    OpenState,
+    diff_keyed,
+    diff_state,
+)
 from stager.domain.ordering import LastSeen, Position, Verdict, classify
 from stager.domain.snapshot import (
     Campaign,
@@ -25,6 +34,7 @@ __all__ = [
     "Landmark",
     "LastSeen",
     "Open",
+    "OpenState",
     "Position",
     "Snapshot",
     "TetherRow",

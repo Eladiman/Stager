@@ -55,6 +55,17 @@ async def test_state_table_has_version_and_stale_columns(database_url, connectio
     assert (row["state_version"], row["is_stale"]) == (0, False)
 
 
+async def test_band_ids_are_bigint(database_url, connection):
+    await migrate(database_url)
+
+    types = dict(await connection.fetch(
+        "SELECT table_name || '.' || column_name, data_type FROM information_schema.columns "
+        "WHERE (table_name, column_name) IN "
+        "(('available_band_events', 'band_id'), ('habitat_telemetry', 'active_band'))"
+    ))
+    assert types == {"available_band_events.band_id": "bigint", "habitat_telemetry.active_band": "bigint"}
+
+
 async def test_running_again_applies_nothing(database_url, connection):
     await migrate(database_url)
 

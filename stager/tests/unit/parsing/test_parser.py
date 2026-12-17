@@ -229,3 +229,60 @@ def test_duplicate_real_crafts(msg):
 
 def test_placeholder_crafts_may_repeat(msg):
     assert len(parse(msg).crafts) == 1  # the two placeholders (HullId 0) are not real crafts
+
+
+# ----------------------------------------------------------------------------- integer ranges
+
+INT32_MAX = 2**31 - 1
+INT64_MAX = 2**63 - 1
+
+
+def put(message: dict, path: str, value) -> None:
+    """Set a value by a dotted path, e.g. put(msg, "data.tethers.0.TetherRef", 5)."""
+    *parents, last = path.split(".")
+    target = message
+    for part in parents:
+        target = target[int(part)] if part.isdigit() else target[part]
+    target[int(last) if last.isdigit() else last] = value
+
+
+INT32_FIELDS = ["data.tethers.0.aux", "data.landmarks.0.engaged", "data.habitat_up", "data.sifters.TIDE"]
+INT64_FIELDS = ["counter", "data.available_bands.0.id", "data.active_band", "data.craft.2.HullId",
+                "data.campaigns.0.id", "data.interest_center.time"]
+
+
+@pytest.mark.parametrize("path", INT32_FIELDS)
+def test_int32_fields_accept_their_column_maximum(msg, path):
+    put(msg, path, INT32_MAX)
+    parse(msg)
+
+
+@pytest.mark.parametrize("path", INT32_FIELDS)
+def test_int32_fields_reject_one_more(msg, path):
+    put(msg, path, INT32_MAX + 1)
+    assert "less than or equal to 2147483647" in rejection(msg)
+
+
+@pytest.mark.parametrize("path", INT64_FIELDS)
+def test_int64_fields_accept_their_column_maximum(msg, path):
+    put(msg, path, INT64_MAX)
+    parse(msg)
+
+
+@pytest.mark.parametrize("path", INT64_FIELDS)
+def test_int64_fields_reject_one_more(msg, path):
+    put(msg, path, INT64_MAX + 1)
+    assert "less than or equal to 9223372036854775807" in rejection(msg)
+
+
+def test_band_ids_may_exceed_int32(msg):
+    msg["data"]["available_bands"][0]["id"] = 5_000_000_000
+    msg["data"]["active_band"] = 5_000_000_000
+    snapshot = parse(msg)
+    assert 5_000_000_000 in snapshot.state.bands
+    assert snapshot.habitat.active_band == 5_000_000_000
+
+
+def test_tether_ref_rejects_one_more_than_int32(msg):
+    msg["data"]["tethers"][0]["TetherRef"] = INT32_MAX + 1
+    assert "TetherRef" in rejection(msg)

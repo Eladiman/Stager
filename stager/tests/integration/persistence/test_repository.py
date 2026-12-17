@@ -1,0 +1,257 @@
+"""Repository tests on a real TimescaleDB: exactly which rows one message writes.
+
+Messages are the real fixture with a chosen counter and time (seconds after the fixture's timestamp).
+`Station` plays the future caller: repository plus the real OpenStateCache, the way the pipeline will.
+"""
+import copy
+import json
+from datetime import datetime, timedelta, timezone
+
+import asyncpg
+import pytest
+
+from stager.domain import Verdict
+from stager.parsing import parse_message
+from stager.persistence import IngestResult, Repository
+from stager.persistence.migrator import migrate
+from stager.pipeline import OpenStateCache
+
+WHALES = 1414962377  # a landmark id in the fixture message
+EVENT_TABLES = ("campaign_events", "interest_center_events", "available_band_events", "landmark_events")
+SERIES_TABLES = ("habitat_telemetry", "craft_telemetry", "tether_telemetry", "root_snapshots")
+T0 = datetime(2026, 12, 15, 14, 55, 44, 439773, tzinfo=timezone.utc)  # the fixture's timestamp, in UTC
+
+
+def at(t: float) -> datetime:
+    return T0 + timedelta(seconds=t)
+
+
+class Station:
+    """Sends messages for one habitat through the repository and a pod's cache, as the pipeline will."""
+
+    def __init__(self, repository: Repository, base: dict) -> None:
+        self.repository = repository
+        self.base = base
+        self.cache = OpenStateCache()
+
+    def message(self, counter: int, t: float) -> dict:
+        message = copy.deepcopy(self.base)
+        message["counter"] = counter
+        message["timestamp"] = at(t).astimezone(timezone(timedelta(hours=2))).isoformat()
+        return message
+
+    async def send(self, message: dict) -> IngestResult:
+        snapshot = parse_message(message["target_habitat"], json.dumps(message))
+        result = await self.repository.ingest(snapshot, self.cache.get(snapshot.habitat_id))
+        self.cache.record(snapshot.habitat_id, result)
+        return result
+
+    async def ping(self, counter: int, t: float) -> IngestResult:
+        return await self.send(self.message(counter, t))
+
+
+@pytest.fixture
+async def pool(database_url):
+    await migrate(database_url)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2)
+    yield pool
+    await pool.close()
+
+
+@pytest.fixture
+def repository(pool):
+    return Repository(pool, stale_after=timedelta(seconds=30))
+
+
+@pytest.fixture
+def station(repository, habitat_message):
+    return Station(repository, habitat_message)
+
+
+async def counts(connection, tables) -> dict[str, int]:
+    return {table: await connection.fetchval(f"SELECT count(*) FROM {table}") for table in tables}
+
+
+async def open_rows(connection) -> int:
+    return sum([
+        await connection.fetchval(f"SELECT count(*) FROM {table} WHERE ended_ts IS NULL") for table in EVENT_TABLES
+    ])
+
+
+async def stale_rows_ended_at(connection, ended: datetime) -> int:
+    return sum([
+        await connection.fetchval(f"SELECT count(*) FROM {table} WHERE is_stale AND ended_ts = $1", ended)
+        for table in EVENT_TABLES
+    ])
+
+
+async def all_event_rows(connection) -> int:
+    return sum((await counts(connection, EVENT_TABLES)).values())
+
+
+async def state_row(connection):
+    return await connection.fetchrow("SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state")
+
+
+async def whales_rows(connection):
+    return await connection.fetch(
+        "SELECT engaged, started_ts, ended_ts FROM landmark_events WHERE landmark_id = $1 ORDER BY started_ts",
+        WHALES,
+    )
+
+
+def set_whales(message: dict, engaged: int) -> dict:
+    next(lm for lm in message["data"]["landmarks"] if lm["id"] == WHALES)["engaged"] = engaged
+    return message
+
+
+# ----------------------------------------------------------------------------- normal flow
+
+
+async def test_first_message_writes_everything(station, connection):
+    result = await station.ping(9, 0)
+
+    assert (result.position.verdict, result.changes, result.failures) == (Verdict.FIRST, 11, ())
+    assert await open_rows(connection) == 11
+    assert await counts(connection, SERIES_TABLES) == {
+        "habitat_telemetry": 1, "craft_telemetry": 1, "tether_telemetry": 2, "root_snapshots": 1,
+    }
+    state = await state_row(connection)
+    assert (state["last_counter"], state["last_seen_ts"], state["state_version"]) == (9, T0, 1)
+
+
+async def test_unchanged_message_writes_no_event_rows(station, connection):
+    await station.ping(9, 0)
+    result = await station.ping(10, 5)
+
+    assert (result.position.verdict, result.changes) == (Verdict.IN_ORDER, 0)
+    assert await all_event_rows(connection) == 11
+    assert await counts(connection, SERIES_TABLES) == {
+        "habitat_telemetry": 2, "craft_telemetry": 2, "tether_telemetry": 4, "root_snapshots": 2,
+    }
+    assert (await state_row(connection))["state_version"] == 2
+
+
+async def test_attribute_change_closes_and_opens_at_message_time(station, connection):
+    await station.ping(9, 0)
+    result = await station.send(set_whales(station.message(10, 5), 1))
+
+    assert result.changes == 2
+    old, new = await whales_rows(connection)
+    assert (old["engaged"], old["started_ts"], old["ended_ts"]) == (0, T0, at(5))
+    assert (new["engaged"], new["started_ts"], new["ended_ts"]) == (1, at(5), None)
+
+
+async def test_removed_band_is_only_closed(station, connection):
+    await station.ping(9, 0)
+    message = station.message(10, 5)
+    message["data"]["available_bands"] = [b for b in message["data"]["available_bands"] if b["id"] != 3]
+    result = await station.send(message)
+
+    assert result.changes == 1
+    rows = await connection.fetch("SELECT band_id, ended_ts FROM available_band_events ORDER BY band_id")
+    assert [(row["band_id"], row["ended_ts"]) for row in rows] == [(1, None), (2, None), (3, at(5))]
+
+
+# ----------------------------------------------------------------------------- ordering
+
+
+async def test_duplicate_writes_nothing_new(station, connection):
+    await station.ping(9, 0)
+    result = await station.ping(9, 0)
+
+    assert (result.position.verdict, result.changes) == (Verdict.DUPLICATE, 0)
+    assert await all_event_rows(connection) == 11
+    assert (await counts(connection, ("habitat_telemetry",)))["habitat_telemetry"] == 1
+    assert (await state_row(connection))["state_version"] == 1
+
+
+async def test_late_message_writes_time_series_only(station, connection):
+    await station.ping(9, 0)
+    await station.ping(10, 5)
+    result = await station.send(set_whales(station.message(8, -5), 1))
+
+    assert (result.position.verdict, result.changes) == (Verdict.LATE, 0)
+    assert await all_event_rows(connection) == 11  # its whales change is not applied
+    assert await connection.fetchval("SELECT count(*) FROM habitat_telemetry WHERE recorded_ts = $1", at(-5)) == 1
+    state = await state_row(connection)
+    assert (state["last_counter"], state["last_seen_ts"]) == (10, at(5))
+
+
+async def test_silence_closes_open_intervals_as_stale_and_reopens(station, connection):
+    await station.ping(9, 0)
+    result = await station.ping(10, 66)
+
+    assert result.position.silent_for == timedelta(seconds=66)
+    assert await stale_rows_ended_at(connection, T0) == 11  # closed at the last message before the silence
+    assert await open_rows(connection) == 11
+    assert await connection.fetchval(
+        "SELECT min(started_ts) FROM landmark_events WHERE ended_ts IS NULL"
+    ) == at(66)
+
+
+# ----------------------------------------------------------------------------- cache
+
+
+async def test_outdated_cache_is_reloaded(repository, habitat_message, connection):
+    pod_a = Station(repository, habitat_message)
+    pod_b = Station(repository, habitat_message)  # another pod wrote this habitat in between
+    await pod_a.ping(9, 0)
+    await pod_b.send(set_whales(pod_b.message(10, 5), 1))
+
+    result = await pod_a.send(set_whales(pod_a.message(11, 10), 1))
+
+    assert result.changes == 0  # pod A's cache (whales 0) was outdated; the database said whales 1
+    assert len(await whales_rows(connection)) == 2
+
+
+async def test_empty_cache_after_restart_is_loaded(repository, habitat_message, connection):
+    await Station(repository, habitat_message).ping(9, 0)
+    restarted = Station(repository, habitat_message)
+
+    result = await restarted.ping(10, 5)
+
+    assert result.changes == 0
+    assert await all_event_rows(connection) == 11
+
+
+# ----------------------------------------------------------------------------- savepoints
+
+
+async def test_failed_time_series_part_keeps_the_others(station, connection):
+    await connection.execute("ALTER TABLE craft_telemetry ADD CONSTRAINT test_reject CHECK (hull_id < 0)")
+
+    result = await station.ping(9, 0)
+
+    assert [failure.part for failure in result.failures] == ["crafts"]
+    assert "CheckViolationError" in result.failures[0].error
+    assert await counts(connection, SERIES_TABLES) == {
+        "habitat_telemetry": 1, "craft_telemetry": 0, "tether_telemetry": 2, "root_snapshots": 1,
+    }
+    assert await open_rows(connection) == 11
+
+
+async def test_failed_events_part_heals_on_the_next_message(station, connection):
+    await station.ping(9, 0)
+    await connection.execute("ALTER TABLE landmark_events ADD CONSTRAINT test_reject CHECK (engaged = 0)")
+
+    failed = await station.send(set_whales(station.message(10, 5), 1))
+
+    assert failed.events_failed and failed.position is None
+    assert (await counts(connection, ("habitat_telemetry",)))["habitat_telemetry"] == 2  # time series kept
+    assert (await state_row(connection))["last_counter"] == 9  # the events part left no trace
+
+    await connection.execute("ALTER TABLE landmark_events DROP CONSTRAINT test_reject")
+    healed = await station.send(set_whales(station.message(11, 10), 1))
+
+    assert healed.failures == ()
+    old, new = await whales_rows(connection)
+    assert (old["ended_ts"], new["engaged"], new["started_ts"]) == (at(10), 1, at(10))
+
+
+async def test_raw_snapshots_can_be_turned_off(pool, habitat_message, connection):
+    station = Station(Repository(pool, stale_after=timedelta(seconds=30), raw_snapshots=False), habitat_message)
+
+    await station.ping(9, 0)
+
+    assert (await counts(connection, ("root_snapshots",)))["root_snapshots"] == 0

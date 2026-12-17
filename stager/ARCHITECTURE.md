@@ -22,13 +22,16 @@ stager/
 │   └── parser.py        parse_message → Snapshot, or InvalidMessage
 ├── persistence/     PostgreSQL / TimescaleDB adapter
 │   ├── migrator.py      applies migrations/NNN_*.sql once, in order
-│   └── storage.py       retention, compression, prune job
+│   ├── storage.py       retention, compression, prune job
+│   ├── entities.py      registry: interval entity → table, columns, open/close/load SQL
+│   ├── timeseries.py    registry: time-series table → columns, insert SQL
+│   └── repository.py    one message = one transaction, a savepoint per part
 ├── messaging/       Kafka adapter                     (planned: consumer, offsets)
-└── pipeline/        orchestration over time           (planned: buffer, processor, watchdog)
+└── pipeline/        orchestration over time
+    └── cache.py         each habitat's open state, trusted only while its version matches the database
 ```
 
-Planned additions: `persistence/entities.py`, `persistence/repository.py` and `pipeline/cache.py` (step 4),
-`pipeline/buffer.py` and `messaging/offsets.py` (step 5), `messaging/consumer.py` (step 6),
+Planned additions: `pipeline/buffer.py` and `messaging/offsets.py` (step 5), `messaging/consumer.py` (step 6),
 `pipeline/watchdog.py` (step 7).
 
 ## The dependency rule
@@ -36,14 +39,16 @@ Planned additions: `persistence/entities.py`, `persistence/repository.py` and `p
 Imports point inward only:
 
 ```
-messaging ───┐
-pipeline ────┼──► domain ◄── parsing
-persistence ─┘
+                pipeline ──► persistence, messaging, parsing
+                   │
+messaging ───┐     ▼
+persistence ─┼──► domain ◄── parsing
+             ┘
 ```
 
 - `domain` imports nothing from other stager packages.
-- `parsing` and `persistence` import `domain`, never each other or `messaging`/`pipeline`.
-- Only `pipeline` and `__main__.py` combine several layers.
+- `parsing`, `persistence` and `messaging` import `domain`, never each other or `pipeline`.
+- Only `pipeline` and `__main__.py` combine several layers (e.g. the cache records repository results).
 
 So the business rules can be read and tested without a database or a broker, and an adapter can be replaced
 without touching them.
@@ -66,15 +71,18 @@ Tests mirror the source tree, and the folder decides the kind of test:
 
 ```
 tests/
-├── conftest.py          shared fixtures (the real Kafka message); marks tests/integration as `integration`
+├── conftest.py          shared fixtures (the real Kafka message, one value per entity);
+│                        marks tests/integration as `integration`
 ├── fixtures/            real messages captured from Kafka
 ├── unit/                fast, no I/O — run anywhere
+│   ├── test_config.py
 │   ├── domain/          test_diff.py, test_ordering.py
 │   ├── parsing/         test_parser.py, test_timeparse.py
-│   └── persistence/     test_migrator.py (migration files only)
+│   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
+│   └── pipeline/        test_cache.py
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
     ├── conftest.py      one fresh database per test
-    └── persistence/     test_migrator.py, test_storage.py
+    └── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
 ```
 
 `tests/<kind>/<package>/test_<module>.py` tests `stager/<package>/<module>.py`.
