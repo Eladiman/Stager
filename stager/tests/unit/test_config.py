@@ -23,6 +23,16 @@ def test_ingestion_settings_from_environment(monkeypatch):
     assert settings.stale_after == timedelta(seconds=45)
 
 
+def test_reorder_hold(monkeypatch):
+    monkeypatch.delenv("REORDER_HOLD_SECONDS", raising=False)
+    assert Settings().reorder_hold_seconds == 1.5
+    monkeypatch.setenv("REORDER_HOLD_SECONDS", "2.0")
+    assert Settings().reorder_hold_seconds == 2.0
+    monkeypatch.setenv("REORDER_HOLD_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_stale_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("STALE_AFTER_SECONDS", "0")
     with pytest.raises(ValidationError):
