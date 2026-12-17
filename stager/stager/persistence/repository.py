@@ -48,6 +48,9 @@ T = TypeVar("T")
 CREATE_STATE_ROW = """
     INSERT INTO current_habitat_state (habitat_id, last_seen_ts) VALUES ($1, to_timestamp(0))
     ON CONFLICT (habitat_id) DO NOTHING"""
+READ_STATE_ROW = """
+    SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state
+    WHERE habitat_id = $1"""
 LOCK_STATE_ROW = """
     SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state
     WHERE habitat_id = $1 FOR UPDATE"""
@@ -105,12 +108,21 @@ class Repository:
         _log(snapshot, result)
         return result
 
+    async def last_seen(self, habitat_id: str) -> LastSeen | None:
+        """The last message that moved the habitat's state (None: none yet), to seed the reorder buffer.
+
+        Read without a lock: the buffer only uses it to decide whether to wait for a gap; the order
+        guard inside `ingest` still decides under the lock.
+        """
+        async with self._pool.acquire() as connection:
+            return _last_seen(await connection.fetchrow(READ_STATE_ROW, habitat_id))
+
     async def _events(
         self, connection: asyncpg.Connection, snapshot: Snapshot, cached: OpenState | None
     ) -> _Events:
         await connection.execute(CREATE_STATE_ROW, snapshot.habitat_id)
         row = await connection.fetchrow(LOCK_STATE_ROW, snapshot.habitat_id)
-        last = LastSeen(row["last_counter"], row["last_seen_ts"]) if row["state_version"] else None
+        last = _last_seen(row)
         position = classify(last, snapshot.counter, snapshot.recorded_ts, self._stale_after)
         if not position.verdict.moves_state:
             return _Events(position, None, 0)
@@ -143,6 +155,13 @@ async def load_open_state(connection: asyncpg.Connection, habitat_id: str) -> Ev
         bands=MappingProxyType(open_by_entity[Entity.BAND]),
         landmarks=MappingProxyType(open_by_entity[Entity.LANDMARK]),
     )
+
+
+def _last_seen(row: asyncpg.Record | None) -> LastSeen | None:
+    """A state row as the ordering rule sees it: version 0 means no message has moved it yet."""
+    if row is None or not row["state_version"]:
+        return None
+    return LastSeen(row["last_counter"], row["last_seen_ts"])
 
 
 async def _savepoint(

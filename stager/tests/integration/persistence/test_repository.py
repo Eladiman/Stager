@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import asyncpg
 import pytest
 
-from stager.domain import Verdict
+from stager.domain import LastSeen, Verdict
 from stager.parsing import parse_message
 from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
@@ -255,3 +255,17 @@ async def test_raw_snapshots_can_be_turned_off(pool, habitat_message, connection
     await station.ping(9, 0)
 
     assert (await counts(connection, ("root_snapshots",)))["root_snapshots"] == 0
+
+
+# ----------------------------------------------------------------------------- buffer seed
+
+
+async def test_last_seen_of_a_new_habitat_is_none(repository):
+    assert await repository.last_seen("habitat_09") is None
+
+
+async def test_last_seen_is_the_newest_message_written(station, repository):
+    await station.ping(9, 0)
+    await station.ping(10, 5)
+    await station.ping(8, -5)  # late: does not move the state row
+    assert await repository.last_seen(station.base["target_habitat"]) == LastSeen(10, at(5))
