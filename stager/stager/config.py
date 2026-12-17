@@ -18,6 +18,17 @@ Environment variables:
     MAX_IN_FLIGHT_PER_PARTITION
                             1000. Messages of one partition read but not yet written; reading
                             pauses at this many and resumes at half.
+
+    kafka:
+    KAFKA_BOOTSTRAP_SERVERS localhost:9094 (the listener reachable from the host; compose sets kafka:9092)
+    KAFKA_TOPIC             habitat.telemetry. Read; message key = habitat id.
+    KAFKA_DLQ_TOPIC         habitat.telemetry.dlq. Invalid messages, original bytes plus headers.
+    KAFKA_GROUP_ID          stager. All stager pods share this consumer group.
+    COMMIT_INTERVAL_SECONDS 1. How often finished offsets are committed to Kafka.
+
+    runtime:
+    DATABASE_POOL_SIZE      10. Database connections per pod; at most this many writes run at once.
+    SHUTDOWN_GRACE_SECONDS  20. On SIGTERM, how long writes in progress may take to finish.
 """
 from __future__ import annotations
 
@@ -40,6 +51,15 @@ class Settings(BaseSettings):
     stale_after_seconds: int = Field(default=30, ge=1)
     reorder_hold_seconds: float = Field(default=1.5, gt=0)
     max_in_flight_per_partition: int = Field(default=1000, ge=1)
+
+    kafka_bootstrap_servers: str = "localhost:9094"
+    kafka_topic: str = "habitat.telemetry"
+    kafka_dlq_topic: str = "habitat.telemetry.dlq"
+    kafka_group_id: str = "stager"
+    commit_interval_seconds: float = Field(default=1.0, gt=0)
+
+    database_pool_size: int = Field(default=10, ge=1)
+    shutdown_grace_seconds: float = Field(default=20.0, gt=0)
 
     @property
     def retention(self) -> timedelta | None:
