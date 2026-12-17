@@ -26,12 +26,14 @@ stager/
 │   ├── entities.py      registry: interval entity → table, columns, open/close/load SQL
 │   ├── timeseries.py    registry: time-series table → columns, insert SQL
 │   └── repository.py    one message = one transaction, a savepoint per part
-├── messaging/       Kafka adapter                     (planned: consumer, offsets)
+├── messaging/       Kafka adapter
+│   └── offsets.py       per partition: commit only up to the lowest unfinished message
 └── pipeline/        orchestration over time
-    └── cache.py         each habitat's open state, trusted only while its version matches the database
+    ├── cache.py         each habitat's open state, trusted only while its version matches the database
+    └── buffer.py        per habitat: a pull priority queue that waits only for gaps, up to the hold window
 ```
 
-Planned additions: `pipeline/buffer.py` and `messaging/offsets.py` (step 5), `messaging/consumer.py` (step 6),
+Planned additions: `pipeline/processor.py` (step 5b), `messaging/consumer.py` (step 6),
 `pipeline/watchdog.py` (step 7).
 
 ## The dependency rule
@@ -77,9 +79,10 @@ tests/
 ├── unit/                fast, no I/O — run anywhere
 │   ├── test_config.py
 │   ├── domain/          test_diff.py, test_ordering.py
+│   ├── messaging/       test_offsets.py
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
-│   └── pipeline/        test_cache.py
+│   └── pipeline/        test_buffer.py, test_cache.py
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
     ├── conftest.py      one fresh database per test
     └── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
