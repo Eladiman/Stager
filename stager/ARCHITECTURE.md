@@ -30,10 +30,12 @@ stager/
 │   └── offsets.py       per partition: commit only up to the lowest unfinished message
 └── pipeline/        orchestration over time
     ├── cache.py         each habitat's open state, trusted only while its version matches the database
-    └── buffer.py        per habitat: a pull priority queue that waits only for gaps, up to the hold window
+    ├── buffer.py        per habitat: a pull priority queue that waits only for gaps, up to the hold window
+    └── processor.py     submit → parse → buffer → one worker per habitat → repository → cache → offsets;
+                         retries a failed write, says when to pause and resume a partition
 ```
 
-Planned additions: `pipeline/processor.py` (step 5b), `messaging/consumer.py` (step 6),
+Planned additions: `messaging/consumer.py` (step 6),
 `pipeline/watchdog.py` (step 7).
 
 ## The dependency rule
@@ -85,7 +87,8 @@ tests/
 │   └── pipeline/        test_buffer.py, test_cache.py
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL); skipped without it
     ├── conftest.py      one fresh database per test
-    └── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
+    ├── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
+    └── pipeline/        test_processor.py
 ```
 
 `tests/<kind>/<package>/test_<module>.py` tests `stager/<package>/<module>.py`.
