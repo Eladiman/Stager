@@ -10,7 +10,8 @@ nothing about Kafka or the database; adapters sit at the edges; the pipeline wir
 
 ```
 stager/
-├── __main__.py      composition root: the CLI commands (`python -m stager migrate`)
+├── __main__.py      the CLI: `python -m stager migrate | run`
+├── app.py           composition root: builds the pool, repository, processor, producers and consumer; runs the pod
 ├── config.py        settings from environment variables (12-factor)
 ├── domain/          the core: value objects and pure rules — no I/O
 │   ├── snapshot.py      Snapshot, EventState, rows
@@ -37,7 +38,7 @@ stager/
                          retries a failed write, says when to pause and resume a partition
 ```
 
-Planned additions: the `run` command (step 6c), `pipeline/watchdog.py` (step 7).
+Planned additions: `pipeline/watchdog.py` (step 7).
 
 ## The dependency rule
 
@@ -53,7 +54,7 @@ persistence ─┼──► domain ◄── parsing
 
 - `domain` imports nothing from other stager packages.
 - `parsing`, `persistence` and `messaging` import `domain`, never each other or `pipeline`.
-- Only `pipeline` and `__main__.py` combine several layers (e.g. the cache records repository results).
+- Only `pipeline`, `app.py` and `__main__.py` combine several layers (e.g. the cache records repository results).
 
 So the business rules can be read and tested without a database or a broker, and an adapter can be replaced
 without touching them.
@@ -88,7 +89,9 @@ tests/
 │   └── pipeline/        test_buffer.py, test_cache.py
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL) and Kafka (STAGER_TEST_KAFKA_BOOTSTRAP);
                          skipped without them
-    ├── conftest.py      one fresh database per test
+    ├── conftest.py      one fresh database per test; a fresh Kafka topic per test; `produce`
+    ├── kafka_helpers.py message bodies, committed offsets, `eventually`
+    ├── test_app.py      the whole pod: run() until stopped
     ├── messaging/       test_consumer.py (real stager pods against real Kafka)
     ├── persistence/     test_migrator.py, test_storage.py, test_entities.py, test_repository.py
     └── pipeline/        test_processor.py

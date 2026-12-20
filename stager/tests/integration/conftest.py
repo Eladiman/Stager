@@ -13,7 +13,10 @@ from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
+from confluent_kafka import Producer
 from confluent_kafka.admin import AdminClient, NewTopic
+
+from tests.integration.kafka_helpers import HABITATS, body, partition_of
 
 TEST_DATABASE_URL = os.environ.get("STAGER_TEST_DATABASE_URL")
 TEST_KAFKA_BOOTSTRAP = os.environ.get("STAGER_TEST_KAFKA_BOOTSTRAP")
@@ -80,3 +83,18 @@ async def topics(kafka_bootstrap):
     finally:
         for future in admin.delete_topics(list(pair)).values():
             await asyncio.to_thread(future.result, 30)
+
+
+@pytest.fixture
+def produce(kafka_bootstrap, topics, habitat_message):
+    """Produce message #counter of each habitat (or raw bytes) to its partition, and wait for the acks."""
+    producer = Producer({"bootstrap.servers": kafka_bootstrap, "acks": "all"})
+
+    async def produce(counters, habitats=HABITATS, *, engaged: int = 0, raw: bytes | None = None) -> None:
+        for counter in counters:
+            for habitat in habitats:
+                producer.produce(topics[0], key=habitat.encode(), partition=partition_of(habitat),
+                                 value=raw if raw is not None else body(habitat_message, habitat, counter, engaged))
+        assert await asyncio.to_thread(producer.flush, 30) == 0
+
+    return produce
