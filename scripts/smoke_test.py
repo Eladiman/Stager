@@ -6,7 +6,8 @@ Used by CI on every pull request and by scripts/preview.ps1 locally.
     python scripts/smoke_test.py --down     # ... and tear it down afterwards (CI)
 
 Passes when the database migrations have run, every generator has logged successful sends,
-and the Kafka topic holds messages.
+the Kafka topic holds messages, and the stager has written every habitat's messages to the
+database (telemetry rows and event rows).
 """
 from __future__ import annotations
 
@@ -19,7 +20,20 @@ from datetime import datetime, timezone
 
 TOPIC = "habitat.telemetry"
 GENERATORS = [f"generator-0{n}" for n in range(1, 7)]
-CORE_SERVICES = ["kafka", "kafka-init", "timescaledb", "stager-migrate", *GENERATORS]
+HABITATS = [f"habitat_0{n}" for n in range(1, 7)]
+CORE_SERVICES = ["kafka", "kafka-init", "timescaledb", "stager-migrate", "stager", *GENERATORS]
+MIN_ROWS_PER_HABITAT = 3
+
+ROWS_PER_HABITAT = """
+    WITH messages AS (SELECT habitat_id, count(*) AS n FROM habitat_telemetry GROUP BY habitat_id),
+         events AS (SELECT habitat_id, count(*) AS n FROM (
+                        SELECT habitat_id FROM campaign_events UNION ALL
+                        SELECT habitat_id FROM interest_center_events UNION ALL
+                        SELECT habitat_id FROM available_band_events UNION ALL
+                        SELECT habitat_id FROM landmark_events) AS all_events
+                    GROUP BY habitat_id)
+    SELECT messages.habitat_id, messages.n, coalesce(events.n, 0)
+    FROM messages LEFT JOIN events USING (habitat_id) ORDER BY 1"""
 SENT_LINE = re.compile(r" sent counter=\d+ ")
 MIN_SENDS_PER_GENERATOR = 2
 
@@ -80,6 +94,41 @@ def wait_for_migrations(timeout_seconds: float) -> list[str]:
     return migrations
 
 
+def rows_per_habitat() -> dict[str, tuple[int, int]]:
+    """(telemetry rows, event rows) per habitat that the stager has written."""
+    output = compose(
+        "exec", "-T", "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tA", "-F", "|",
+        "-c", ROWS_PER_HABITAT,
+        check=False,
+    )
+    rows = {}
+    for line in output.splitlines():
+        parts = line.strip().split("|")
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            rows[parts[0]] = (int(parts[1]), int(parts[2]))
+    return rows
+
+
+def wait_for_rows(timeout_seconds: float) -> bool:
+    """Wait until the stager has written enough telemetry, and some event rows, for every habitat."""
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        rows = rows_per_habitat()
+        if all(rows.get(h, (0, 0))[0] >= MIN_ROWS_PER_HABITAT and rows[h][1] > 0 for h in HABITATS):
+            report_rows(rows)
+            return True
+        time.sleep(3)
+    report_rows(rows_per_habitat())
+    return False
+
+
+def report_rows(rows: dict[str, tuple[int, int]]) -> None:
+    print("Rows written by the stager (telemetry / event):")
+    for habitat in HABITATS:
+        telemetry, events = rows.get(habitat, (0, 0))
+        print(f"  {habitat:<12} {telemetry:>5} / {events}")
+
+
 def report_migrations(migrations: list[str]) -> None:
     print(f"Database migrations applied: {', '.join(migrations) or 'none'}")
 
@@ -129,12 +178,16 @@ def main() -> int:
             print("SMOKE TEST FAILED: database migrations did not run. Recent logs:")
             print(compose("logs", "--no-color", "--tail", "40", "stager-migrate", check=False))
             return 1
-        if wait_for_flow(started_at, args.timeout):
-            print("SMOKE TEST PASSED")
-            return 0
-        print("SMOKE TEST FAILED: messages did not flow in time. Recent logs:")
-        print(compose("logs", "--no-color", "--tail", "40", check=False))
-        return 1
+        if not wait_for_flow(started_at, args.timeout):
+            print("SMOKE TEST FAILED: messages did not flow in time. Recent logs:")
+            print(compose("logs", "--no-color", "--tail", "40", check=False))
+            return 1
+        if not wait_for_rows(args.timeout):
+            print("SMOKE TEST FAILED: the stager did not write every habitat. Recent stager logs:")
+            print(compose("logs", "--no-color", "--tail", "40", "stager", check=False))
+            return 1
+        print("SMOKE TEST PASSED")
+        return 0
     finally:
         if args.down:
             compose("down", "-v", check=False)
