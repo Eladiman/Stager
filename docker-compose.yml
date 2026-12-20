@@ -144,6 +144,24 @@ services:
       timescaledb:
         condition: service_healthy
 
+  stager:
+    # The ingestion service: consumes habitat.telemetry into the database (a Deployment on OpenShift).
+    # Scale it like OpenShift would: docker compose up -d --scale stager=3
+    build: ./stager
+    image: habitat-stager:latest
+    command: ["python", "-m", "stager", "run"]
+    environment:
+      DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      LOG_LEVEL: ${STAGER_LOG_LEVEL:-INFO}
+    depends_on:
+      stager-migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    stop_grace_period: 30s
+
   generator-01:
     <<: *generator
     build: ./generator

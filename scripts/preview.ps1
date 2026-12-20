@@ -61,6 +61,15 @@ Invoke-Step "Stager unit and integration tests" {
     try { & $python -m pytest -q -rs } finally { Pop-Location; Remove-Item Env:STAGER_TEST_DATABASE_URL, Env:STAGER_TEST_KAFKA_BOOTSTRAP }
 }
 
+Invoke-Step "What the stager wrote, and who reads what" {
+    docker compose exec -T timescaledb psql -U stager -d habitat -c @'
+SELECT habitat_id, count(*) AS messages, min(recorded_ts) AS first, max(recorded_ts) AS last
+FROM habitat_telemetry GROUP BY habitat_id ORDER BY 1;
+'@
+    docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh `
+        --bootstrap-server localhost:9092 --describe --group stager --members --verbose
+}
+
 $url = "http://localhost:8080/ui/clusters/dev/all-topics/habitat.telemetry"
 Write-Host "`nPreview running on $(git branch --show-current). Kafka UI: $url" -ForegroundColor Green
 Write-Host "Database (DataGrip): localhost:5432, database habitat, user/password stager/stager" -ForegroundColor Green

@@ -3,6 +3,8 @@
 Commands:
     migrate     apply pending database migrations and the storage policies from settings
                 (chunk size, retention), then exit (compose one-shot / OpenShift Job)
+    run         consume habitat telemetry from Kafka into the database until SIGTERM
+                (compose service / OpenShift Deployment)
 """
 from __future__ import annotations
 
@@ -10,6 +12,7 @@ import argparse
 import asyncio
 import logging
 
+from stager.app import run
 from stager.config import Settings
 from stager.persistence import apply_storage_policies, connect_with_retry, migrate
 
@@ -24,8 +27,10 @@ async def migrate_and_configure(settings: Settings) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="python -m stager", description=__doc__)
-    parser.add_argument("command", choices=["migrate"])
+    parser = argparse.ArgumentParser(
+        prog="python -m stager", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    parser.add_argument("command", choices=["migrate", "run"])
     args = parser.parse_args()
 
     settings = Settings()
@@ -35,6 +40,8 @@ def main() -> None:
     )
     if args.command == "migrate":
         asyncio.run(migrate_and_configure(settings))
+    elif args.command == "run":
+        asyncio.run(run(settings))
 
 
 if __name__ == "__main__":
