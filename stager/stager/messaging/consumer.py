@@ -3,6 +3,10 @@
 One task runs the loop, in order (so the consumer is never called from two places at once):
     consume a batch → submit each message → pause / resume partitions → commit every COMMIT_INTERVAL
 
+The loop never waits for Kafka's answer to a commit: if Kafka froze meanwhile, the answer might never
+come. An offset counts as committed only when `_on_commit` confirms it; until then every round sends it
+again. Only the last commit before giving partitions up waits, for at most FINAL_COMMIT_TIMEOUT.
+
 Rebalance (KIP-848: the broker assigns partitions, incrementally and sticky):
     assigned    remember them; habitats are seeded and loaded lazily on their first message
     revoked     the sink releases them (writes in progress finish) → commit its final offsets.
@@ -13,15 +17,18 @@ The consumer depends on a `Sink` protocol, not on the pipeline: the processor sa
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable, Collection, Iterable
 from typing import Any, Protocol
 
-from confluent_kafka import KafkaException, Message, TopicPartition
+from confluent_kafka import KafkaError, KafkaException, Message, TopicPartition
 from confluent_kafka.aio import AIOConsumer
 
 logger = logging.getLogger(__name__)
+
+FINAL_COMMIT_TIMEOUT = 5.0  # seconds
 
 
 class Sink(Protocol):
@@ -82,16 +89,29 @@ class TelemetryConsumer:
         self._grace = release_grace
         self._batch_size = batch_size
         self._poll_timeout = poll_timeout
-        self._consumer = consumer_factory(consumer_config(bootstrap_servers, group_id, client_id))
+        config = consumer_config(bootstrap_servers, group_id, client_id)
+        self._consumer = consumer_factory({**config, "on_commit": self._on_commit})
         self._owned: set[int] = set()
         self._paused: set[int] = set()
-        self._committed: dict[int, int] = {}
+        self._committed: dict[int, int] = {}  # confirmed by Kafka
         self._next_commit = 0.0
         self._running = False
+        self._last_beat = time.monotonic()
+        self._reading = False
 
     @property
     def owned(self) -> frozenset[int]:
         return frozenset(self._owned)
+
+    @property
+    def last_beat(self) -> float:
+        """When the loop last moved (time.monotonic): after every round and every message."""
+        return self._last_beat
+
+    @property
+    def reading(self) -> bool:
+        """Whether the loop has completed a round."""
+        return self._reading
 
     async def run(self) -> None:
         """Consume until `stop()`; then close, which releases and commits every owned partition."""
@@ -115,10 +135,13 @@ class TelemetryConsumer:
     async def _step(self) -> None:
         for message in await self._consumer.consume(num_messages=self._batch_size, timeout=self._poll_timeout):
             await self._deliver(message)
+            self._last_beat = time.monotonic()
         await self._apply_backpressure()
         if time.monotonic() >= self._next_commit:
-            await self._commit(self._owned)
+            await self._commit_progress()
             self._next_commit = time.monotonic() + self._commit_interval
+        self._last_beat = time.monotonic()
+        self._reading = True
 
     async def _deliver(self, message: Message) -> None:
         error = message.error()
@@ -141,19 +164,36 @@ class TelemetryConsumer:
             self._paused.difference_update(resume)
             logger.info("resumed partitions %s", resume)
 
-    async def _commit(self, partitions: Iterable[int], final: dict[int, int] | None = None) -> None:
-        offsets = final if final is not None else offsets_to_commit(partitions, self._sink.committable, self._committed)
+    async def _commit_progress(self) -> None:
+        """Send the offsets that moved; Kafka's answer comes later, to `_on_commit`."""
+        offsets = offsets_to_commit(self._owned, self._sink.committable, self._committed)
+        if not offsets:
+            return
+        try:
+            await self._consumer.commit(offsets=self._at(offsets), asynchronous=True)
+        except KafkaException as error:
+            logger.warning("Kafka: commit failed, retried at the next interval: %s", error)
+
+    async def _on_commit(self, error: KafkaError | None, partitions: list[TopicPartition]) -> None:
+        for p in partitions:
+            failed = error or p.error
+            if failed:
+                logger.warning(
+                    "Kafka: commit of partition %d failed, retried at the next interval: %s", p.partition, failed
+                )
+            elif p.partition in self._owned:
+                self._committed[p.partition] = max(p.offset, self._committed.get(p.partition, -1))
+
+    async def _commit_final(self, offsets: dict[int, int]) -> None:
+        """Before giving partitions up, wait for the answer: their next owner starts from these offsets."""
         offsets = {p: o for p, o in offsets.items() if o > self._committed.get(p, -1)}
         if not offsets:
             return
         try:
-            await self._consumer.commit(
-                offsets=[TopicPartition(self._topic, p, o) for p, o in offsets.items()], asynchronous=False
-            )
-        except KafkaException as error:
-            logger.warning("Kafka: commit failed, retried at the next interval: %s", error)
-            return
-        self._committed.update(offsets)
+            async with asyncio.timeout(FINAL_COMMIT_TIMEOUT):
+                await self._consumer.commit(offsets=self._at(offsets), asynchronous=False)
+        except (KafkaException, TimeoutError) as error:
+            logger.warning("Kafka: final commit of %s failed, its messages will be read again: %r", offsets, error)
 
     # ------------------------------------------------------------------------- rebalance callbacks
 
@@ -165,9 +205,9 @@ class TelemetryConsumer:
     async def _on_revoke(self, _consumer: AIOConsumer, partitions: list[TopicPartition]) -> None:
         moved = {p.partition for p in partitions}
         final = await self._sink.release(moved, self._grace)
-        await self._commit(moved, final)
+        await self._commit_final(final)
         self._forget(moved)
-        logger.info("revoked partitions %s, committed %s", sorted(moved), final)
+        logger.info("revoked partitions %s, finished up to %s", sorted(moved), final)
 
     async def _on_lost(self, _consumer: AIOConsumer, partitions: list[TopicPartition]) -> None:
         lost = {p.partition for p in partitions}
@@ -180,6 +220,9 @@ class TelemetryConsumer:
         self._paused -= partitions
         for partition in partitions:
             self._committed.pop(partition, None)
+
+    def _at(self, offsets: dict[int, int]) -> list[TopicPartition]:
+        return [TopicPartition(self._topic, p, o) for p, o in offsets.items()]
 
     def _partitions(self, partitions: Iterable[int]) -> list[TopicPartition]:
         return [TopicPartition(self._topic, p) for p in partitions]

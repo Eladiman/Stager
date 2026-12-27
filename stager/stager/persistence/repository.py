@@ -15,6 +15,7 @@ next message shows the habitat was never silent, only delayed, `ingest` reopens 
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -46,6 +47,7 @@ from stager.persistence.timeseries import RAW, TIME_SERIES, Series
 logger = logging.getLogger(__name__)
 
 PART_ERRORS = (asyncpg.DataError, asyncpg.IntegrityConstraintViolationError)  # this message's data
+PING_TIMEOUT = 2.0  # seconds
 T = TypeVar("T")
 
 CREATE_STATE_ROW = """
@@ -140,6 +142,11 @@ class Repository:
         """
         async with self._pool.acquire() as connection:
             return _last_seen(await connection.fetchrow(READ_STATE_ROW, habitat_id))
+
+    async def ping(self) -> None:
+        """Raise unless the database answers quickly."""
+        async with asyncio.timeout(PING_TIMEOUT):
+            await self._pool.fetchval("SELECT 1")
 
     async def close_silent(self) -> tuple[str, ...]:
         """Close the open intervals of every habitat that went silent, and return those habitats.
@@ -280,6 +287,4 @@ def _log(snapshot: Snapshot, result: IngestResult) -> None:
     if position.counter_reset:
         logger.warning("%s: counter reset (producer restart)", message)
     if position.silent_for:
-        logger.warning(
-            "%s: silent for %s before it, open intervals closed as stale", message, position.silent_for
-        )
+        logger.warning("%s: silent for %s before it", message, position.silent_for)
