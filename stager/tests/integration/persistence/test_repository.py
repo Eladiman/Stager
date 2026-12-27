@@ -385,6 +385,20 @@ async def test_failed_events_part_heals_on_the_next_message(station, connection)
     assert (old["ended_ts"], new["engaged"], new["started_ts"]) == (at(10), 1, at(10))
 
 
+async def test_habitat_whose_events_part_fails_is_not_silent(station, repository, connection):
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+    await connection.execute("ALTER TABLE landmark_events ADD CONSTRAINT test_reject CHECK (engaged = 0)")
+
+    failed = await station.send(set_whales(station.message(10, 5), 1))
+
+    assert failed.events_failed
+    assert await repository.close_silent() == ()  # it is still sending
+    assert await open_rows(connection) == 11
+    state = await state_row(connection)  # but its message does not count as applied
+    assert (state["last_counter"], state["last_seen_ts"], state["state_version"]) == (9, T0, 1)
+
+
 async def test_raw_snapshots_can_be_turned_off(pool, habitat_message, connection):
     station = Station(Repository(pool, stale_after=timedelta(seconds=30), raw_snapshots=False), habitat_message)
 

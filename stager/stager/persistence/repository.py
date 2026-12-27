@@ -63,6 +63,7 @@ ADVANCE_STATE_ROW = """
         is_stale = FALSE, updated_at = NOW()
     WHERE habitat_id = $1
     RETURNING state_version"""
+TOUCH_STATE_ROW = "UPDATE current_habitat_state SET updated_at = NOW() WHERE habitat_id = $1"
 
 SWEEP_LOCK_KEY = 0x5354_4147_4552_5357  # "STAGERSW"
 # Silent: the last message is old AND nothing was written recently. The second condition leaves
@@ -117,6 +118,8 @@ class Repository:
         failures: list[PartFailure] = []
         async with self._pool.acquire() as connection, connection.transaction():
             events = await _savepoint(connection, "events", failures, self._events, connection, snapshot, cached)
+            if events is None:  # rolled back, but the habitat is alive: `close_silent` must not close it
+                await connection.execute(TOUCH_STATE_ROW, snapshot.habitat_id)
             for series in self._series:
                 await _savepoint(connection, series.name, failures, _write_series, connection, series, snapshot)
         result = IngestResult(
