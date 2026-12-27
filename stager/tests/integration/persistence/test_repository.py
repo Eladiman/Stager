@@ -3,6 +3,7 @@
 Messages are the real fixture with a chosen counter and time (seconds after the fixture's timestamp).
 `Station` plays the future caller: repository plus the real OpenStateCache, the way the pipeline will.
 """
+import asyncio
 import copy
 import json
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from stager.domain import LastSeen, Verdict
 from stager.parsing import parse_message
 from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
+from stager.persistence.repository import SWEEP_LOCK_KEY
 from stager.pipeline import OpenStateCache
 
 WHALES = 1414962377  # a landmark id in the fixture message
@@ -188,6 +190,73 @@ async def test_silence_closes_open_intervals_as_stale_and_reopens(station, conne
     assert await connection.fetchval(
         "SELECT min(started_ts) FROM landmark_events WHERE ended_ts IS NULL"
     ) == at(66)
+
+
+# ----------------------------------------------------------------------------- silent habitats
+# The fixture's messages are days old, so `last_seen_ts` always looks silent here; `updated_at` decides.
+
+
+async def nothing_written_for(connection, seconds: float) -> None:
+    """Move every habitat's last write back in time, instead of waiting."""
+    await connection.execute(
+        "UPDATE current_habitat_state SET updated_at = NOW() - $1::interval", timedelta(seconds=seconds)
+    )
+
+
+async def test_silent_habitat_is_closed_at_its_last_message(station, repository, connection):
+    await station.ping(9, 0)
+    await station.ping(10, 5)
+    await nothing_written_for(connection, 31)
+
+    assert await repository.close_silent() == (station.base["target_habitat"],)
+
+    assert await open_rows(connection) == 0
+    assert await stale_rows_ended_at(connection, at(5)) == 11
+    state = await connection.fetchrow("SELECT * FROM current_habitat_state")
+    assert (state["is_stale"], state["state_version"], state["last_seen_ts"]) == (True, 3, at(5))
+
+
+async def test_habitat_still_catching_up_is_not_closed(station, repository, connection):
+    await station.ping(9, 0)  # an old message, written just now
+
+    assert await repository.close_silent() == ()
+    assert await open_rows(connection) == 11
+
+
+async def test_second_sweep_changes_nothing(station, repository, connection):
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+    await repository.close_silent()
+    await nothing_written_for(connection, 31)
+
+    assert await repository.close_silent() == ()
+    assert (await state_row(connection))["state_version"] == 2
+
+
+async def test_only_one_pod_sweeps_at_a_time(station, repository, connection):
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+
+    async with connection.transaction():  # another pod is sweeping
+        await connection.execute("SELECT pg_advisory_xact_lock($1)", SWEEP_LOCK_KEY)
+        assert await repository.close_silent() == ()
+    assert await open_rows(connection) == 11
+
+    assert len(await repository.close_silent()) == 1  # its lock ended with its transaction
+
+
+async def test_habitat_being_written_is_skipped(station, repository, connection):
+    busy = station.base["target_habitat"]
+    await station.ping(9, 0)
+    await station.send({**station.message(9, 0), "target_habitat": "habitat_silent"})
+    await nothing_written_for(connection, 31)
+
+    async with connection.transaction():  # a worker holds the busy habitat's row
+        await connection.execute("SELECT 1 FROM current_habitat_state WHERE habitat_id = $1 FOR UPDATE", busy)
+        closed = await asyncio.wait_for(repository.close_silent(), timeout=5)  # skips it, does not wait
+
+    assert closed == ("habitat_silent",)
+    assert await open_rows(connection) == 11  # the busy habitat's
 
 
 # ----------------------------------------------------------------------------- cache

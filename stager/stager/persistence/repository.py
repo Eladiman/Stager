@@ -9,6 +9,8 @@ A part that fails on its data (a data or constraint error) is rolled back alone 
 others commit. Any other error (a lost connection, a deadlock) fails the whole message: nothing
 commits, and the caller retries it. A failed events part heals on the habitat's next message,
 because every message carries the habitat's full state.
+
+`close_silent` is the other writer: it closes the intervals of habitats that stopped sending.
 """
 from __future__ import annotations
 
@@ -60,6 +62,21 @@ ADVANCE_STATE_ROW = """
         is_stale = FALSE, updated_at = NOW()
     WHERE habitat_id = $1
     RETURNING state_version"""
+
+SWEEP_LOCK_KEY = 0x5354_4147_4552_5357  # "STAGERSW"
+# Silent: the last message is old AND nothing was written recently. The second condition leaves
+# habitats alone while a backlog of old messages is still being read.
+LOCK_SILENT_HABITATS = """
+    SELECT habitat_id, last_seen_ts FROM current_habitat_state
+    WHERE NOT is_stale
+      AND last_seen_ts < NOW() - $1::interval
+      AND updated_at   < NOW() - $1::interval
+    ORDER BY habitat_id
+    FOR UPDATE SKIP LOCKED"""
+MARK_STALE = """
+    UPDATE current_habitat_state
+    SET is_stale = TRUE, state_version = state_version + 1, updated_at = NOW()
+    WHERE habitat_id = $1"""
 
 
 @dataclass(frozen=True)
@@ -116,6 +133,25 @@ class Repository:
         """
         async with self._pool.acquire() as connection:
             return _last_seen(await connection.fetchrow(READ_STATE_ROW, habitat_id))
+
+    async def close_silent(self) -> tuple[str, ...]:
+        """Close the open intervals of every habitat that went silent, and return those habitats.
+
+        Any pod may call this at any time: one sweeps, the others return at once. A habitat being
+        written right now is skipped.
+        """
+        async with self._pool.acquire() as connection, connection.transaction():
+            if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", SWEEP_LOCK_KEY):
+                return ()
+            silent = await connection.fetch(LOCK_SILENT_HABITATS, self._stale_after)
+            for row in silent:
+                await _close_all_as_stale(connection, row["habitat_id"], row["last_seen_ts"])
+                await connection.execute(MARK_STALE, row["habitat_id"])
+        for row in silent:
+            logger.warning(
+                "%s: silent since %s, open intervals closed as stale", row["habitat_id"], row["last_seen_ts"]
+            )
+        return tuple(row["habitat_id"] for row in silent)
 
     async def _events(
         self, connection: asyncpg.Connection, snapshot: Snapshot, cached: OpenState | None
