@@ -104,6 +104,10 @@ class TelemetryConsumer:
         return frozenset(self._owned)
 
     @property
+    def paused(self) -> frozenset[int]:
+        return frozenset(self._paused)
+
+    @property
     def last_beat(self) -> float:
         """When the loop last moved (time.monotonic): after every round and every message."""
         return self._last_beat

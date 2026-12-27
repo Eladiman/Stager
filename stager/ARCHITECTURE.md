@@ -33,12 +33,14 @@ stager/
 │   └── offsets.py       per partition: commit only up to the lowest unfinished message
 ├── monitoring/      what the outside can ask a pod
 │   ├── health.py        why the pod is not alive / not ready
-│   └── server.py        the web server: /healthz and /readyz
+│   ├── metrics.py       the pod's numbers (Prometheus), three of them per habitat
+│   └── server.py        the web server: /healthz, /readyz and /metrics
 └── pipeline/        orchestration over time
     ├── cache.py         each habitat's open state, trusted only while its version matches the database
     ├── buffer.py        per habitat: a pull priority queue that waits only for gaps, up to the hold window
     ├── processor.py     submit → parse → buffer → one worker per habitat → repository → cache → offsets;
     │                    retries a failed write, says when to pause and resume a partition
+    ├── metered.py       wraps the repository and the dead letters to count and time them
     └── watchdog.py      every few seconds: have the repository close habitats that went silent
 ```
 
@@ -87,10 +89,10 @@ tests/
 │   ├── test_config.py
 │   ├── domain/          test_diff.py, test_ordering.py
 │   ├── messaging/       test_consumer.py, test_dead_letter.py, test_offsets.py
-│   ├── monitoring/      test_health.py (the rules, through a real local web server)
+│   ├── monitoring/      test_health.py, test_metrics.py (through a real local web server)
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
-│   └── pipeline/        test_buffer.py, test_cache.py, test_processor.py (a crashed worker), test_watchdog.py
+│   └── pipeline/        test_buffer.py, test_cache.py, test_metered.py, test_processor.py (a crashed worker), test_watchdog.py
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL) and Kafka (STAGER_TEST_KAFKA_BOOTSTRAP);
                          skipped without them
     ├── conftest.py      one fresh database per test; a fresh Kafka topic per test; `produce`

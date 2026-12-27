@@ -1,10 +1,11 @@
 """The stager pod: build the adapters, wire them together, run until told to stop (composition root).
 
-    pool → repository → processor ← consumer
-                │           └──→ dead-letter producer
-                └─────→ watchdog
+    pool → repository → metered store → processor ← consumer
+                              │           └──→ dead-letter producer
+                              └─────→ watchdog
 
-    health (/healthz, /readyz) asks the consumer, the processor and the repository
+    health (/healthz, /readyz) asks the consumer, the processor and the repository;
+    /metrics serves what the metered store counted, and the state of the consumer and the processor
 
 On SIGTERM (OpenShift) or Ctrl+C the consumer finishes its batch and closes. Closing releases every
 partition (writes in progress get SHUTDOWN_GRACE_SECONDS), commits their offsets and leaves the group
@@ -21,9 +22,9 @@ import asyncpg
 
 from stager.config import Settings
 from stager.messaging import DeadLetterProducer, TelemetryConsumer
-from stager.monitoring import Health, build_app, serve
+from stager.monitoring import Health, Metrics, build_app, serve
 from stager.persistence import Repository
-from stager.pipeline import Processor, Watchdog
+from stager.pipeline import MeteredStore, Processor, Watchdog, metered_dead_letter
 
 logger = logging.getLogger(__name__)
 
@@ -38,14 +39,16 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
         source_topic=settings.kafka_topic, client_id=f"{pod}-dead-letter",
     )
     repository = Repository(pool, stale_after=settings.stale_after, raw_snapshots=settings.enable_raw_snapshots)
+    metrics = Metrics()
+    store = MeteredStore(repository, metrics)
     watchdog = Watchdog(
-        repository, first_after=settings.stale_after_seconds, interval=settings.watchdog_interval_seconds
+        store, first_after=settings.stale_after_seconds, interval=settings.watchdog_interval_seconds
     )
     processor = Processor(
-        repository,
+        store,
         hold_seconds=settings.reorder_hold_seconds,
         max_in_flight=settings.max_in_flight_per_partition,
-        dead_letter=dead_letter.send,
+        dead_letter=metered_dead_letter(dead_letter.send, metrics),
     )
     consumer = TelemetryConsumer(
         processor,
@@ -56,6 +59,7 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
         release_grace=settings.shutdown_grace_seconds,
         client_id=pod,
     )
+    _watch(metrics, consumer, processor)
     health = Health(consumer, processor, repository.ping, stuck_after=settings.liveness_timeout_seconds)
     background = [
         asyncio.create_task(_stop_when(stop, consumer)),
@@ -63,7 +67,7 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
     ]
     logger.info("stager %s: reading %s as group %s", pod, settings.kafka_topic, settings.kafka_group_id)
     try:
-        async with serve(build_app(health), settings.health_port):
+        async with serve(build_app(health, metrics.registry), settings.health_port):
             await consumer.run()
     finally:
         for task in background:
@@ -73,6 +77,17 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
         await dead_letter.close()
         await pool.close()
         logger.info("stager %s: stopped", pod)
+
+
+def _watch(metrics: Metrics, consumer: TelemetryConsumer, processor: Processor) -> None:
+    """The pod's state, read whenever /metrics is asked."""
+    metrics.watch(
+        "stager_unfinished_messages", "Messages read from Kafka but not written yet",
+        lambda: sum(processor.unfinished(partition) for partition in consumer.owned),
+    )
+    metrics.watch("stager_owned_partitions", "Partitions this pod reads", lambda: len(consumer.owned))
+    metrics.watch("stager_paused_partitions", "Partitions paused: writes are behind", lambda: len(consumer.paused))
+    metrics.watch("stager_stuck_habitats", "Habitats whose write keeps failing", lambda: len(processor.stuck))
 
 
 async def _stop_when(stop: asyncio.Event, consumer: TelemetryConsumer) -> None:

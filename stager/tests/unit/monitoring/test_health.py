@@ -4,7 +4,7 @@ import time
 import aiohttp
 import pytest
 
-from stager.monitoring import Health, build_app, serve
+from stager.monitoring import Health, Metrics, build_app, serve
 
 
 class Pod:
@@ -30,7 +30,7 @@ def pod() -> Pod:
 async def get(pod):
     """GET a path from the pod's web server: (status, text)."""
     health = Health(pod, pod, pod.ping, stuck_after=120)
-    async with serve(build_app(health), port=0) as port, aiohttp.ClientSession() as session:
+    async with serve(build_app(health, Metrics().registry), port=0) as port, aiohttp.ClientSession() as session:
 
         async def get(path: str) -> tuple[int, str]:
             async with session.get(f"http://127.0.0.1:{port}{path}") as response:
