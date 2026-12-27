@@ -82,10 +82,33 @@ async def test_silent_habitats_are_closed_without_a_new_message(settings, produc
     assert await count(pool, "habitat_telemetry") == len(HABITATS)
 
 
-async def test_pod_serves_its_health_until_it_stops(settings):
+def free_port() -> int:
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
-        port = free.getsockname()[1]
+        return free.getsockname()[1]
+
+
+async def test_pod_serves_its_metrics(settings, produce, pool):
+    port = free_port()
+    stop = asyncio.Event()
+    pod = asyncio.create_task(run(settings.model_copy(update={"health_port": port}), stop))
+    await produce([1, 2])
+    await eventually(lambda: _equals(count(pool, "habitat_telemetry"), 2 * len(HABITATS)))
+
+    async with aiohttp.ClientSession(f"http://127.0.0.1:{port}") as session, session.get("/metrics") as response:
+        lines = (await response.text()).splitlines()
+    stop.set()
+    await asyncio.wait_for(pod, timeout=20)
+
+    for habitat in HABITATS:
+        assert f'stager_messages_total{{habitat_id="{habitat}",result="first"}} 1.0' in lines
+        assert f'stager_messages_total{{habitat_id="{habitat}",result="in_order"}} 1.0' in lines
+    assert "stager_write_seconds_count 8.0" in lines
+    assert "stager_owned_partitions 4.0" in lines
+
+
+async def test_pod_serves_its_health_until_it_stops(settings):
+    port = free_port()
     stop = asyncio.Event()
     pod = asyncio.create_task(run(settings.model_copy(update={"health_port": port}), stop))
 

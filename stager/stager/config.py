@@ -31,7 +31,7 @@ Environment variables:
     runtime:
     DATABASE_POOL_SIZE      10. Database connections per pod; at most this many writes run at once.
     SHUTDOWN_GRACE_SECONDS  20. On SIGTERM, how long writes in progress may take to finish.
-    HEALTH_PORT             8081. Serves /healthz and /readyz; 0 = any free port (tests).
+    HEALTH_PORT             8081. Serves /healthz, /readyz and /metrics; 0 = any free port (tests).
     LIVENESS_TIMEOUT_SECONDS
                             120. /healthz fails when the reading loop has not moved for this long.
 """
