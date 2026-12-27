@@ -280,6 +280,4 @@ def _log(snapshot: Snapshot, result: IngestResult) -> None:
     if position.counter_reset:
         logger.warning("%s: counter reset (producer restart)", message)
     if position.silent_for:
-        logger.warning(
-            "%s: silent for %s before it, open intervals closed as stale", message, position.silent_for
-        )
+        logger.warning("%s: silent for %s before it", message, position.silent_for)
