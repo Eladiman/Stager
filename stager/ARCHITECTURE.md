@@ -11,7 +11,7 @@ nothing about Kafka or the database; adapters sit at the edges; the pipeline wir
 ```
 stager/
 ├── __main__.py      the CLI: `python -m stager migrate | run`
-├── app.py           composition root: builds the pool, repository, processor, producers and consumer; runs the pod
+├── app.py           composition root: builds the pool, repository, processor, watchdog, producers and consumer; runs the pod
 ├── config.py        settings from environment variables (12-factor)
 ├── domain/          the core: value objects and pure rules — no I/O
 │   ├── snapshot.py      Snapshot, EventState, rows
@@ -26,7 +26,7 @@ stager/
 │   ├── storage.py       retention, compression, prune job
 │   ├── entities.py      registry: interval entity → table, columns, open/close/load SQL
 │   ├── timeseries.py    registry: time-series table → columns, insert SQL
-│   └── repository.py    one message = one transaction, a savepoint per part
+│   └── repository.py    one message = one transaction, a savepoint per part; closes silent habitats
 ├── messaging/       Kafka adapter
 │   ├── consumer.py      KIP-848 group member: consume → processor, pause/resume, commit; rebalance
 │   ├── dead_letter.py   invalid messages to the DLQ topic, unchanged, with the reason in headers
@@ -34,11 +34,10 @@ stager/
 └── pipeline/        orchestration over time
     ├── cache.py         each habitat's open state, trusted only while its version matches the database
     ├── buffer.py        per habitat: a pull priority queue that waits only for gaps, up to the hold window
-    └── processor.py     submit → parse → buffer → one worker per habitat → repository → cache → offsets;
-                         retries a failed write, says when to pause and resume a partition
+    ├── processor.py     submit → parse → buffer → one worker per habitat → repository → cache → offsets;
+    │                    retries a failed write, says when to pause and resume a partition
+    └── watchdog.py      every few seconds: have the repository close habitats that went silent
 ```
-
-Planned additions: `pipeline/watchdog.py` (step 7).
 
 ## The dependency rule
 
@@ -86,7 +85,7 @@ tests/
 │   ├── messaging/       test_consumer.py, test_dead_letter.py, test_offsets.py
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
-│   └── pipeline/        test_buffer.py, test_cache.py
+│   └── pipeline/        test_buffer.py, test_cache.py, test_watchdog.py
 └── integration/         a real TimescaleDB (STAGER_TEST_DATABASE_URL) and Kafka (STAGER_TEST_KAFKA_BOOTSTRAP);
                          skipped without them
     ├── conftest.py      one fresh database per test; a fresh Kafka topic per test; `produce`

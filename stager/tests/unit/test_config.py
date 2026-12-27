@@ -65,6 +65,14 @@ def test_runtime_limits_must_be_positive(monkeypatch, name):
         Settings()
 
 
+def test_watchdog_interval(monkeypatch):
+    monkeypatch.delenv("WATCHDOG_INTERVAL_SECONDS", raising=False)
+    assert Settings().watchdog_interval_seconds == 5.0
+    monkeypatch.setenv("WATCHDOG_INTERVAL_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
 def test_stale_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("STALE_AFTER_SECONDS", "0")
     with pytest.raises(ValidationError):
