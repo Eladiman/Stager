@@ -2,17 +2,19 @@
 
 The fake consumer plays a script: each `consume` returns the next batch of messages, or first runs a
 rebalance step (assign / revoke / lost); when the script ends it stops the loop. Like the real client,
-`close` revokes whatever is still owned.
+`close` revokes whatever is still owned, and the answer to a commit that nobody waits for arrives during
+the next `consume`.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
 import pytest
 from confluent_kafka import KafkaException, TopicPartition
 
-from stager.messaging import TelemetryConsumer, consumer_config, offsets_to_commit
+from stager.messaging import TelemetryConsumer, consumer, consumer_config, offsets_to_commit
 
 TOPIC = "habitat.telemetry"
 
@@ -65,10 +67,17 @@ def lost(*partitions: int):
 
 
 class FakeConsumer:
-    def __init__(self, config: dict, script: list, failing_commits: int = 0) -> None:
+    def __init__(
+        self, config: dict, script: list, failing_commits: int = 0, answers: list | None = None,
+        final_commit_hangs: bool = False,
+    ) -> None:
         self.config = config
         self.script = list(script)
         self.failing_commits = failing_commits
+        self.answers = answers or []  # per commit: None (confirmed), an error, or "never"; then confirmed
+        self.final_commit_hangs = final_commit_hangs
+        self.unanswered: list[tuple] = []
+        self.final_commits: list[dict[int, int]] = []
         self.telemetry: TelemetryConsumer | None = None
         self.callbacks: dict = {}
         self.commits: list[dict[int, int]] = []
@@ -82,6 +91,8 @@ class FakeConsumer:
         self.callbacks = {"assign": on_assign, "revoke": on_revoke, "lost": on_lost}
 
     async def consume(self, num_messages: int, timeout: float):
+        while self.unanswered:
+            await self.config["on_commit"](*self.unanswered.pop(0))
         while self.script and isinstance(self.script[0], tuple):
             event, partitions = self.script.pop(0)
             await self._rebalance(event, partitions)
@@ -98,11 +109,18 @@ class FakeConsumer:
         await self.callbacks[event](self, [TopicPartition(TOPIC, p) for p in partitions])
 
     async def commit(self, offsets, asynchronous: bool) -> None:
-        assert asynchronous is False
+        if not asynchronous:
+            if self.final_commit_hangs:
+                await asyncio.Event().wait()
+            self.final_commits.append({tp.partition: tp.offset for tp in offsets})
         if self.failing_commits:
             self.failing_commits -= 1
             raise KafkaException("coordinator not available")
         self.commits.append({tp.partition: tp.offset for tp in offsets})
+        if asynchronous:
+            answer = self.answers.pop(0) if self.answers else None
+            if answer != "never":
+                self.unanswered.append((answer, offsets))
 
     async def pause(self, partitions) -> None:
         self.paused.append([tp.partition for tp in partitions])
@@ -260,6 +278,28 @@ async def test_empty_assignment_is_ignored():
     assert telemetry.owned == frozenset()
 
 
+@pytest.mark.parametrize("answer", ["never", FakeError(fatal=False)], ids=["no answer", "refused"])
+async def test_unconfirmed_commit_is_sent_again_and_reading_goes_on(answer):
+    kafka, sink, _ = await run([assign(0), [msg(0, 5)], [], [msg(0, 6)], []], answers=[answer])
+
+    assert sink.submitted == [(0, 5), (0, 6)]
+    assert kafka.commits == [{0: 6}, {0: 6}, {0: 7}]  # sent again; once confirmed, not any more
+
+
+async def test_hanging_final_commit_does_not_block_the_handover(monkeypatch, caplog):
+    monkeypatch.setattr(consumer, "FINAL_COMMIT_TIMEOUT", 0.05)
+    sink = FakeSink()
+    sink.final = {0: 9}
+
+    kafka, _, telemetry = await run(
+        [assign(0, 1), [msg(0, 5)], revoke(0), [msg(1, 3)]], sink=sink, commit_interval=3600, final_commit_hangs=True
+    )
+
+    assert sink.submitted == [(0, 5), (1, 3)]  # it goes on with the partition it kept
+    assert "final commit of {0: 9} failed" in caplog.text
+    assert telemetry.owned == frozenset() and kafka.closed
+
+
 async def test_loop_reports_that_it_moves():
     beats = []
 
@@ -290,6 +330,7 @@ async def test_revoke_releases_then_commits_the_final_offsets():
 
     assert sink.released[0] == ([0], 5.0)
     assert kafka.commits[0] == {0: 9}
+    assert kafka.final_commits[0] == {0: 9}  # it waited for Kafka's answer
     assert 0 not in telemetry.owned
 
 
