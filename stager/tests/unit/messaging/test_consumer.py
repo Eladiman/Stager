@@ -7,6 +7,7 @@ rebalance step (assign / revoke / lost); when the script ends it stops the loop.
 from __future__ import annotations
 
 import logging
+import time
 
 import pytest
 from confluent_kafka import KafkaException, TopicPartition
@@ -257,6 +258,29 @@ async def test_fatal_error_stops_and_still_closes():
 async def test_empty_assignment_is_ignored():
     _, _, telemetry = await run([assign(), assign(2), [msg(2, 0)], revoke(2), []])
     assert telemetry.owned == frozenset()
+
+
+async def test_loop_reports_that_it_moves():
+    beats = []
+
+    class SlowSink(FakeSink):
+        async def submit(self, *message) -> None:
+            beats.append((telemetry.last_beat, telemetry.reading))
+            time.sleep(0.03)  # longer than the clock's resolution
+            await super().submit(*message)
+
+    sink = SlowSink()
+    kafka = FakeConsumer({}, [assign(0), [msg(0, 1), msg(0, 2)], []])
+    telemetry = kafka.telemetry = TelemetryConsumer(
+        sink, bootstrap_servers="kafka:9092", topic=TOPIC, group_id="stager",
+        commit_interval=3600, release_grace=5.0, consumer_factory=lambda config: kafka,
+    )
+    await telemetry.run()
+
+    (first, reading), (second, _) = beats
+    assert not reading                              # the first round had not finished
+    assert first < second < telemetry.last_beat     # it moves after every message, not only every round
+    assert telemetry.reading
 
 
 async def test_revoke_releases_then_commits_the_final_offsets():

@@ -4,6 +4,8 @@
                 │           └──→ dead-letter producer
                 └─────→ watchdog
 
+    health (/healthz, /readyz) asks the consumer, the processor and the repository
+
 On SIGTERM (OpenShift) or Ctrl+C the consumer finishes its batch and closes. Closing releases every
 partition (writes in progress get SHUTDOWN_GRACE_SECONDS), commits their offsets and leaves the group
 at once, so other pods take over within about a second. Then the watchdog, the producer and the pool stop.
@@ -19,6 +21,7 @@ import asyncpg
 
 from stager.config import Settings
 from stager.messaging import DeadLetterProducer, TelemetryConsumer
+from stager.monitoring import Health, build_app, serve
 from stager.persistence import Repository
 from stager.pipeline import Processor, Watchdog
 
@@ -53,13 +56,15 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
         release_grace=settings.shutdown_grace_seconds,
         client_id=pod,
     )
+    health = Health(consumer, processor, repository.ping, stuck_after=settings.liveness_timeout_seconds)
     background = [
         asyncio.create_task(_stop_when(stop, consumer)),
         asyncio.create_task(watchdog.run(), name="watchdog"),
     ]
     logger.info("stager %s: reading %s as group %s", pod, settings.kafka_topic, settings.kafka_group_id)
     try:
-        await consumer.run()
+        async with serve(build_app(health), settings.health_port):
+            await consumer.run()
     finally:
         for task in background:
             task.cancel()

@@ -351,6 +351,16 @@ async def test_empty_cache_after_restart_is_loaded(repository, habitat_message, 
     assert await all_event_rows(connection) == 11
 
 
+# ----------------------------------------------------------------------------- ping
+
+
+async def test_ping_answers_while_the_database_does(repository, pool):
+    await repository.ping()
+    await pool.close()
+    with pytest.raises(asyncpg.InterfaceError):
+        await repository.ping()
+
+
 # ----------------------------------------------------------------------------- savepoints
 
 

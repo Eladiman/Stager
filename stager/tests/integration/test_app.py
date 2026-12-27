@@ -1,9 +1,11 @@
 """The whole pod: `run()` with test settings against a real database and Kafka, stopped by its event."""
 import asyncio
+import socket
 import time
 import uuid
 from datetime import timedelta
 
+import aiohttp
 import asyncpg
 import pytest
 
@@ -25,6 +27,7 @@ async def settings(database_url, kafka_bootstrap, topics) -> Settings:
         reorder_hold_seconds=0.2,
         commit_interval_seconds=0.2,
         shutdown_grace_seconds=5.0,
+        health_port=0,
     )
 
 
@@ -77,6 +80,29 @@ async def test_silent_habitats_are_closed_without_a_new_message(settings, produc
         rows = await pool.fetch(f"SELECT DISTINCT ended_ts, is_stale FROM {table}")
         assert [tuple(row) for row in rows] == [(T0 + timedelta(seconds=5), True)], table
     assert await count(pool, "habitat_telemetry") == len(HABITATS)
+
+
+async def test_pod_serves_its_health_until_it_stops(settings):
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    stop = asyncio.Event()
+    pod = asyncio.create_task(run(settings.model_copy(update={"health_port": port}), stop))
+
+    async with aiohttp.ClientSession(f"http://127.0.0.1:{port}") as session:
+        await eventually(lambda: _answers_ok(session, "/readyz"))
+        assert await _answers_ok(session, "/healthz")
+        stop.set()
+        await asyncio.wait_for(pod, timeout=20)
+        assert not await _answers_ok(session, "/healthz")
+
+
+async def _answers_ok(session: aiohttp.ClientSession, path: str) -> bool:
+    try:
+        async with session.get(path) as response:
+            return response.status == 200
+    except aiohttp.ClientConnectionError:
+        return False
 
 
 async def _equals(value, expected) -> bool:

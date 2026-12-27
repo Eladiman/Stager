@@ -57,7 +57,7 @@ def test_kafka_defaults(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name", ["COMMIT_INTERVAL_SECONDS", "DATABASE_POOL_SIZE", "SHUTDOWN_GRACE_SECONDS"]
+    "name", ["COMMIT_INTERVAL_SECONDS", "DATABASE_POOL_SIZE", "SHUTDOWN_GRACE_SECONDS", "LIVENESS_TIMEOUT_SECONDS"]
 )
 def test_runtime_limits_must_be_positive(monkeypatch, name):
     monkeypatch.setenv(name, "0")
@@ -69,6 +69,15 @@ def test_watchdog_interval(monkeypatch):
     monkeypatch.delenv("WATCHDOG_INTERVAL_SECONDS", raising=False)
     assert Settings().watchdog_interval_seconds == 5.0
     monkeypatch.setenv("WATCHDOG_INTERVAL_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        Settings()
+
+
+def test_health_settings(monkeypatch):
+    for name in ("HEALTH_PORT", "LIVENESS_TIMEOUT_SECONDS"):
+        monkeypatch.delenv(name, raising=False)
+    assert (Settings().health_port, Settings().liveness_timeout_seconds) == (8081, 120.0)
+    monkeypatch.setenv("HEALTH_PORT", "70000")
     with pytest.raises(ValidationError):
         Settings()
 

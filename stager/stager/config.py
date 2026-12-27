@@ -31,6 +31,9 @@ Environment variables:
     runtime:
     DATABASE_POOL_SIZE      10. Database connections per pod; at most this many writes run at once.
     SHUTDOWN_GRACE_SECONDS  20. On SIGTERM, how long writes in progress may take to finish.
+    HEALTH_PORT             8081. Serves /healthz and /readyz; 0 = any free port (tests).
+    LIVENESS_TIMEOUT_SECONDS
+                            120. /healthz fails when the reading loop has not moved for this long.
 """
 from __future__ import annotations
 
@@ -63,6 +66,8 @@ class Settings(BaseSettings):
 
     database_pool_size: int = Field(default=10, ge=1)
     shutdown_grace_seconds: float = Field(default=20.0, gt=0)
+    health_port: int = Field(default=8081, ge=0, le=65535)
+    liveness_timeout_seconds: float = Field(default=120.0, gt=0)
 
     @property
     def retention(self) -> timedelta | None:

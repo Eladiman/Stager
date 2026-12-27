@@ -88,10 +88,22 @@ class TelemetryConsumer:
         self._committed: dict[int, int] = {}
         self._next_commit = 0.0
         self._running = False
+        self._last_beat = time.monotonic()
+        self._reading = False
 
     @property
     def owned(self) -> frozenset[int]:
         return frozenset(self._owned)
+
+    @property
+    def last_beat(self) -> float:
+        """When the loop last moved (time.monotonic): after every round and every message."""
+        return self._last_beat
+
+    @property
+    def reading(self) -> bool:
+        """Whether the loop has completed a round."""
+        return self._reading
 
     async def run(self) -> None:
         """Consume until `stop()`; then close, which releases and commits every owned partition."""
@@ -115,10 +127,13 @@ class TelemetryConsumer:
     async def _step(self) -> None:
         for message in await self._consumer.consume(num_messages=self._batch_size, timeout=self._poll_timeout):
             await self._deliver(message)
+            self._last_beat = time.monotonic()
         await self._apply_backpressure()
         if time.monotonic() >= self._next_commit:
             await self._commit(self._owned)
             self._next_commit = time.monotonic() + self._commit_interval
+        self._last_beat = time.monotonic()
+        self._reading = True
 
     async def _deliver(self, message: Message) -> None:
         error = message.error()

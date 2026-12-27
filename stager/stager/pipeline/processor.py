@@ -84,6 +84,7 @@ class Processor:
         self._wake: dict[str, asyncio.Event] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._stuck: set[str] = set()
+        self._crashed: set[str] = set()
         self._releasing: set[str] = set()  # habitats whose worker should stop after its current write
         self._partition_of: dict[str, int] = {}  # habitat -> the partition its messages come from
 
@@ -117,6 +118,11 @@ class Processor:
     def stuck(self) -> frozenset[str]:
         """Habitats whose current write keeps failing (the database is unreachable)."""
         return frozenset(self._stuck)
+
+    @property
+    def crashed(self) -> frozenset[str]:
+        """Habitats whose worker stopped on a bug: nothing writes them until the pod restarts."""
+        return frozenset(self._crashed)
 
     def should_pause(self, partition: int) -> bool:
         """Stop reading this partition: one of its habitats cannot be written, or too much is in flight."""
@@ -171,9 +177,16 @@ class Processor:
         if habitat_id not in self._workers:
             self._wake[habitat_id] = asyncio.Event()
             task = asyncio.create_task(self._run(habitat_id), name=f"writer {habitat_id}")
-            task.add_done_callback(_report_crash)
             self._workers[habitat_id] = task
+            task.add_done_callback(lambda done: self._report_crash(habitat_id, done))
         return self._wake[habitat_id]
+
+    def _report_crash(self, habitat_id: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled() or task.exception() is None:
+            return
+        logger.critical("worker %s stopped", task.get_name(), exc_info=task.exception())
+        if self._workers.get(habitat_id) is task:  # not already released to another pod
+            self._crashed.add(habitat_id)
 
     async def _run(self, habitat_id: str) -> None:
         wake = self._wake[habitat_id]
@@ -230,14 +243,10 @@ class Processor:
         self._cache.forget(habitat_id)
         self._partition_of.pop(habitat_id, None)
         self._stuck.discard(habitat_id)
+        self._crashed.discard(habitat_id)
         self._releasing.discard(habitat_id)
         self._wake.pop(habitat_id, None)
         self._workers.pop(habitat_id, None)
 
     def _has_stuck(self, partition: int) -> bool:
         return any(self._partition_of.get(habitat) == partition for habitat in self._stuck)
-
-
-def _report_crash(task: asyncio.Task[None]) -> None:
-    if not task.cancelled() and task.exception() is not None:
-        logger.critical("worker %s stopped", task.get_name(), exc_info=task.exception())
