@@ -45,6 +45,14 @@ class EntitySpec:
         )
 
     @property
+    def reopen_stale_sql(self) -> str:
+        """Undo `close_all_as_stale_sql`: only the rows it closed at that same time."""
+        return (
+            f"UPDATE {self.table} SET ended_ts = NULL, is_stale = FALSE "
+            "WHERE habitat_id = $1 AND is_stale AND ended_ts = $2"
+        )
+
+    @property
     def load_sql(self) -> str:
         columns = ", ".join((*self._key_columns, *self.value_columns))
         return f"SELECT {columns} FROM {self.table} WHERE habitat_id = $1 AND ended_ts IS NULL"

@@ -9,6 +9,9 @@ A part that fails on its data (a data or constraint error) is rolled back alone 
 others commit. Any other error (a lost connection, a deadlock) fails the whole message: nothing
 commits, and the caller retries it. A failed events part heals on the habitat's next message,
 because every message carries the habitat's full state.
+
+`close_silent` is the other writer: it closes the intervals of habitats that stopped sending. When the
+next message shows the habitat was never silent, only delayed, `ingest` reopens them (retraction).
 """
 from __future__ import annotations
 
@@ -52,7 +55,7 @@ READ_STATE_ROW = """
     SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state
     WHERE habitat_id = $1"""
 LOCK_STATE_ROW = """
-    SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state
+    SELECT last_counter, last_seen_ts, state_version, is_stale FROM current_habitat_state
     WHERE habitat_id = $1 FOR UPDATE"""
 ADVANCE_STATE_ROW = """
     UPDATE current_habitat_state
@@ -60,6 +63,22 @@ ADVANCE_STATE_ROW = """
         is_stale = FALSE, updated_at = NOW()
     WHERE habitat_id = $1
     RETURNING state_version"""
+TOUCH_STATE_ROW = "UPDATE current_habitat_state SET updated_at = NOW() WHERE habitat_id = $1"
+
+SWEEP_LOCK_KEY = 0x5354_4147_4552_5357  # "STAGERSW"
+# Silent: the last message is old AND nothing was written recently. The second condition leaves
+# habitats alone while a backlog of old messages is still being read.
+LOCK_SILENT_HABITATS = """
+    SELECT habitat_id, last_seen_ts FROM current_habitat_state
+    WHERE NOT is_stale
+      AND last_seen_ts < NOW() - $1::interval
+      AND updated_at   < NOW() - $1::interval
+    ORDER BY habitat_id
+    FOR UPDATE SKIP LOCKED"""
+MARK_STALE = """
+    UPDATE current_habitat_state
+    SET is_stale = TRUE, state_version = state_version + 1, updated_at = NOW()
+    WHERE habitat_id = $1"""
 
 
 @dataclass(frozen=True)
@@ -74,6 +93,7 @@ class IngestResult:
     open_state: OpenState | None   # what to cache now; None: keep the cached state
     changes: int                   # interval rows closed or opened
     failures: tuple[PartFailure, ...]
+    retracted: bool = False        # a stale close was undone: the habitat was only delayed
 
     @property
     def events_failed(self) -> bool:
@@ -85,6 +105,7 @@ class _Events:
     position: Position
     open_state: OpenState | None
     changes: int
+    retracted: bool = False
 
 
 class Repository:
@@ -97,6 +118,8 @@ class Repository:
         failures: list[PartFailure] = []
         async with self._pool.acquire() as connection, connection.transaction():
             events = await _savepoint(connection, "events", failures, self._events, connection, snapshot, cached)
+            if events is None:  # rolled back, but the habitat is alive: `close_silent` must not close it
+                await connection.execute(TOUCH_STATE_ROW, snapshot.habitat_id)
             for series in self._series:
                 await _savepoint(connection, series.name, failures, _write_series, connection, series, snapshot)
         result = IngestResult(
@@ -104,6 +127,7 @@ class Repository:
             open_state=events.open_state if events else None,
             changes=events.changes if events else 0,
             failures=tuple(failures),
+            retracted=events.retracted if events else False,
         )
         _log(snapshot, result)
         return result
@@ -117,6 +141,25 @@ class Repository:
         async with self._pool.acquire() as connection:
             return _last_seen(await connection.fetchrow(READ_STATE_ROW, habitat_id))
 
+    async def close_silent(self) -> tuple[str, ...]:
+        """Close the open intervals of every habitat that went silent, and return those habitats.
+
+        Any pod may call this at any time: one sweeps, the others return at once. A habitat being
+        written right now is skipped.
+        """
+        async with self._pool.acquire() as connection, connection.transaction():
+            if not await connection.fetchval("SELECT pg_try_advisory_xact_lock($1)", SWEEP_LOCK_KEY):
+                return ()
+            silent = await connection.fetch(LOCK_SILENT_HABITATS, self._stale_after)
+            for row in silent:
+                await _close_all_as_stale(connection, row["habitat_id"], row["last_seen_ts"])
+                await connection.execute(MARK_STALE, row["habitat_id"])
+        for row in silent:
+            logger.warning(
+                "%s: silent since %s, open intervals closed as stale", row["habitat_id"], row["last_seen_ts"]
+            )
+        return tuple(row["habitat_id"] for row in silent)
+
     async def _events(
         self, connection: asyncpg.Connection, snapshot: Snapshot, cached: OpenState | None
     ) -> _Events:
@@ -126,6 +169,11 @@ class Repository:
         position = classify(last, snapshot.counter, snapshot.recorded_ts, self._stale_after)
         if not position.verdict.moves_state:
             return _Events(position, None, 0)
+
+        # Closed as stale, but this message follows the last one within the limit: it was only delayed.
+        retracted = row["is_stale"] and last is not None and not position.silent_for
+        if retracted:
+            await _reopen_stale(connection, snapshot.habitat_id, last.ts)
 
         if cached is not None and cached.version == row["state_version"]:
             open_state = cached.state
@@ -140,7 +188,7 @@ class Repository:
         version = await connection.fetchval(
             ADVANCE_STATE_ROW, snapshot.habitat_id, snapshot.counter, snapshot.recorded_ts
         )
-        return _Events(position, OpenState(version, snapshot.state), len(changes))
+        return _Events(position, OpenState(version, snapshot.state), len(changes), retracted)
 
 
 async def load_open_state(connection: asyncpg.Connection, habitat_id: str) -> EventState:
@@ -199,6 +247,11 @@ async def _close_all_as_stale(connection: asyncpg.Connection, habitat_id: str, e
         await connection.execute(spec.close_all_as_stale_sql, habitat_id, ended)
 
 
+async def _reopen_stale(connection: asyncpg.Connection, habitat_id: str, ended: datetime) -> None:
+    for spec in ENTITIES.values():
+        await connection.execute(spec.reopen_stale_sql, habitat_id, ended)
+
+
 async def _write_series(connection: asyncpg.Connection, series: Series, snapshot: Snapshot) -> None:
     rows = series.args(snapshot)
     if rows:
@@ -220,6 +273,8 @@ def _log(snapshot: Snapshot, result: IngestResult) -> None:
         logger.warning("%s: late, time series only", message)
     elif position.verdict in (Verdict.DUPLICATE, Verdict.CLOCK_BACK):
         logger.info("%s: %s", message, position.verdict.value)
+    if result.retracted:
+        logger.info("%s: was only delayed, intervals closed as stale are open again", message)
     if position.lost:
         logger.warning("%s: %d message(s) lost before it", message, position.lost)
     if position.counter_reset:

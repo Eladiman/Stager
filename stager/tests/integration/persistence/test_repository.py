@@ -3,6 +3,7 @@
 Messages are the real fixture with a chosen counter and time (seconds after the fixture's timestamp).
 `Station` plays the future caller: repository plus the real OpenStateCache, the way the pipeline will.
 """
+import asyncio
 import copy
 import json
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ from stager.domain import LastSeen, Verdict
 from stager.parsing import parse_message
 from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
+from stager.persistence.repository import SWEEP_LOCK_KEY
 from stager.pipeline import OpenStateCache
 
 WHALES = 1414962377  # a landmark id in the fixture message
@@ -190,6 +192,140 @@ async def test_silence_closes_open_intervals_as_stale_and_reopens(station, conne
     ) == at(66)
 
 
+# ----------------------------------------------------------------------------- silent habitats
+# The fixture's messages are days old, so `last_seen_ts` always looks silent here; `updated_at` decides.
+
+
+async def nothing_written_for(connection, seconds: float) -> None:
+    """Move every habitat's last write back in time, instead of waiting."""
+    await connection.execute(
+        "UPDATE current_habitat_state SET updated_at = NOW() - $1::interval", timedelta(seconds=seconds)
+    )
+
+
+async def test_silent_habitat_is_closed_at_its_last_message(station, repository, connection):
+    await station.ping(9, 0)
+    await station.ping(10, 5)
+    await nothing_written_for(connection, 31)
+
+    assert await repository.close_silent() == (station.base["target_habitat"],)
+
+    assert await open_rows(connection) == 0
+    assert await stale_rows_ended_at(connection, at(5)) == 11
+    state = await connection.fetchrow("SELECT * FROM current_habitat_state")
+    assert (state["is_stale"], state["state_version"], state["last_seen_ts"]) == (True, 3, at(5))
+
+
+async def test_habitat_still_catching_up_is_not_closed(station, repository, connection):
+    await station.ping(9, 0)  # an old message, written just now
+
+    assert await repository.close_silent() == ()
+    assert await open_rows(connection) == 11
+
+
+async def test_second_sweep_changes_nothing(station, repository, connection):
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+    await repository.close_silent()
+    await nothing_written_for(connection, 31)
+
+    assert await repository.close_silent() == ()
+    assert (await state_row(connection))["state_version"] == 2
+
+
+async def test_only_one_pod_sweeps_at_a_time(station, repository, connection):
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+
+    async with connection.transaction():  # another pod is sweeping
+        await connection.execute("SELECT pg_advisory_xact_lock($1)", SWEEP_LOCK_KEY)
+        assert await repository.close_silent() == ()
+    assert await open_rows(connection) == 11
+
+    assert len(await repository.close_silent()) == 1  # its lock ended with its transaction
+
+
+async def test_habitat_being_written_is_skipped(station, repository, connection):
+    busy = station.base["target_habitat"]
+    await station.ping(9, 0)
+    await station.send({**station.message(9, 0), "target_habitat": "habitat_silent"})
+    await nothing_written_for(connection, 31)
+
+    async with connection.transaction():  # a worker holds the busy habitat's row
+        await connection.execute("SELECT 1 FROM current_habitat_state WHERE habitat_id = $1 FOR UPDATE", busy)
+        closed = await asyncio.wait_for(repository.close_silent(), timeout=5)  # skips it, does not wait
+
+    assert closed == ("habitat_silent",)
+    assert await open_rows(connection) == 11  # the busy habitat's
+
+
+# ----------------------------------------------------------------------------- retraction
+
+
+@pytest.fixture
+async def closed_station(station, repository, connection):
+    """A habitat whose last message is #9 at 0 s, closed as stale by the watchdog's sweep."""
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+    await repository.close_silent()
+    assert await open_rows(connection) == 0
+    return station
+
+
+async def test_delayed_message_reopens_the_same_rows(closed_station, connection):
+    result = await closed_station.ping(10, 5)
+
+    assert (result.retracted, result.changes) == (True, 0)
+    assert await open_rows(connection) == await all_event_rows(connection) == 11
+    assert await stale_rows_ended_at(connection, T0) == 0
+    assert await connection.fetchval("SELECT is_stale FROM current_habitat_state") is False
+
+
+async def test_delayed_message_with_a_change_closes_only_what_changed(closed_station, connection):
+    result = await closed_station.send(set_whales(closed_station.message(10, 5), 1))
+
+    assert (result.retracted, result.changes) == (True, 2)
+    assert [tuple(row) for row in await whales_rows(connection)] == [(0, T0, at(5)), (1, at(5), None)]
+    assert (await open_rows(connection), await all_event_rows(connection)) == (11, 12)
+
+
+async def test_real_silence_keeps_the_stale_close(closed_station, connection):
+    result = await closed_station.ping(10, 66)
+
+    assert (result.retracted, result.changes) == (False, 11)
+    assert await stale_rows_ended_at(connection, T0) == 11
+    assert await open_rows(connection) == 11
+
+
+async def test_delayed_burst_with_a_real_hole(closed_station, connection):
+    await closed_station.ping(10, 5)
+    await closed_station.ping(11, 10)
+    result = await closed_station.ping(12, 50)
+
+    assert result.position.silent_for == timedelta(seconds=40)
+    assert await stale_rows_ended_at(connection, at(10)) == 11
+    assert (await open_rows(connection), await all_event_rows(connection)) == (11, 22)
+
+
+@pytest.mark.parametrize(("counter", "t"), [(9, 0), (8, -5)], ids=["duplicate", "late"])
+async def test_old_messages_reopen_nothing(closed_station, connection, counter, t):
+    result = await closed_station.ping(counter, t)
+
+    assert not result.retracted
+    assert await open_rows(connection) == 0
+
+
+async def test_row_closed_by_a_change_stays_closed(station, repository, connection):
+    await station.ping(9, 0)
+    await station.send(set_whales(station.message(10, 5), 1))  # whales 0 really ended at 5 s
+    await nothing_written_for(connection, 31)
+    await repository.close_silent()                            # everything open also ends at 5 s
+
+    await station.send(set_whales(station.message(11, 10), 1))
+
+    assert [tuple(row) for row in await whales_rows(connection)] == [(0, T0, at(5)), (1, at(5), None)]
+
+
 # ----------------------------------------------------------------------------- cache
 
 
@@ -247,6 +383,20 @@ async def test_failed_events_part_heals_on_the_next_message(station, connection)
     assert healed.failures == ()
     old, new = await whales_rows(connection)
     assert (old["ended_ts"], new["engaged"], new["started_ts"]) == (at(10), 1, at(10))
+
+
+async def test_habitat_whose_events_part_fails_is_not_silent(station, repository, connection):
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+    await connection.execute("ALTER TABLE landmark_events ADD CONSTRAINT test_reject CHECK (engaged = 0)")
+
+    failed = await station.send(set_whales(station.message(10, 5), 1))
+
+    assert failed.events_failed
+    assert await repository.close_silent() == ()  # it is still sending
+    assert await open_rows(connection) == 11
+    state = await state_row(connection)  # but its message does not count as applied
+    assert (state["last_counter"], state["last_seen_ts"], state["state_version"]) == (9, T0, 1)
 
 
 async def test_raw_snapshots_can_be_turned_off(pool, habitat_message, connection):
