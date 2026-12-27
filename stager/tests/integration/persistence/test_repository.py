@@ -259,6 +259,73 @@ async def test_habitat_being_written_is_skipped(station, repository, connection)
     assert await open_rows(connection) == 11  # the busy habitat's
 
 
+# ----------------------------------------------------------------------------- retraction
+
+
+@pytest.fixture
+async def closed_station(station, repository, connection):
+    """A habitat whose last message is #9 at 0 s, closed as stale by the watchdog's sweep."""
+    await station.ping(9, 0)
+    await nothing_written_for(connection, 31)
+    await repository.close_silent()
+    assert await open_rows(connection) == 0
+    return station
+
+
+async def test_delayed_message_reopens_the_same_rows(closed_station, connection):
+    result = await closed_station.ping(10, 5)
+
+    assert (result.retracted, result.changes) == (True, 0)
+    assert await open_rows(connection) == await all_event_rows(connection) == 11
+    assert await stale_rows_ended_at(connection, T0) == 0
+    assert await connection.fetchval("SELECT is_stale FROM current_habitat_state") is False
+
+
+async def test_delayed_message_with_a_change_closes_only_what_changed(closed_station, connection):
+    result = await closed_station.send(set_whales(closed_station.message(10, 5), 1))
+
+    assert (result.retracted, result.changes) == (True, 2)
+    assert [tuple(row) for row in await whales_rows(connection)] == [(0, T0, at(5)), (1, at(5), None)]
+    assert (await open_rows(connection), await all_event_rows(connection)) == (11, 12)
+
+
+async def test_real_silence_keeps_the_stale_close(closed_station, connection):
+    result = await closed_station.ping(10, 66)
+
+    assert (result.retracted, result.changes) == (False, 11)
+    assert await stale_rows_ended_at(connection, T0) == 11
+    assert await open_rows(connection) == 11
+
+
+async def test_delayed_burst_with_a_real_hole(closed_station, connection):
+    await closed_station.ping(10, 5)
+    await closed_station.ping(11, 10)
+    result = await closed_station.ping(12, 50)
+
+    assert result.position.silent_for == timedelta(seconds=40)
+    assert await stale_rows_ended_at(connection, at(10)) == 11
+    assert (await open_rows(connection), await all_event_rows(connection)) == (11, 22)
+
+
+@pytest.mark.parametrize(("counter", "t"), [(9, 0), (8, -5)], ids=["duplicate", "late"])
+async def test_old_messages_reopen_nothing(closed_station, connection, counter, t):
+    result = await closed_station.ping(counter, t)
+
+    assert not result.retracted
+    assert await open_rows(connection) == 0
+
+
+async def test_row_closed_by_a_change_stays_closed(station, repository, connection):
+    await station.ping(9, 0)
+    await station.send(set_whales(station.message(10, 5), 1))  # whales 0 really ended at 5 s
+    await nothing_written_for(connection, 31)
+    await repository.close_silent()                            # everything open also ends at 5 s
+
+    await station.send(set_whales(station.message(11, 10), 1))
+
+    assert [tuple(row) for row in await whales_rows(connection)] == [(0, T0, at(5)), (1, at(5), None)]
+
+
 # ----------------------------------------------------------------------------- cache
 
 

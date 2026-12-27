@@ -10,7 +10,8 @@ others commit. Any other error (a lost connection, a deadlock) fails the whole m
 commits, and the caller retries it. A failed events part heals on the habitat's next message,
 because every message carries the habitat's full state.
 
-`close_silent` is the other writer: it closes the intervals of habitats that stopped sending.
+`close_silent` is the other writer: it closes the intervals of habitats that stopped sending. When the
+next message shows the habitat was never silent, only delayed, `ingest` reopens them (retraction).
 """
 from __future__ import annotations
 
@@ -54,7 +55,7 @@ READ_STATE_ROW = """
     SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state
     WHERE habitat_id = $1"""
 LOCK_STATE_ROW = """
-    SELECT last_counter, last_seen_ts, state_version FROM current_habitat_state
+    SELECT last_counter, last_seen_ts, state_version, is_stale FROM current_habitat_state
     WHERE habitat_id = $1 FOR UPDATE"""
 ADVANCE_STATE_ROW = """
     UPDATE current_habitat_state
@@ -91,6 +92,7 @@ class IngestResult:
     open_state: OpenState | None   # what to cache now; None: keep the cached state
     changes: int                   # interval rows closed or opened
     failures: tuple[PartFailure, ...]
+    retracted: bool = False        # a stale close was undone: the habitat was only delayed
 
     @property
     def events_failed(self) -> bool:
@@ -102,6 +104,7 @@ class _Events:
     position: Position
     open_state: OpenState | None
     changes: int
+    retracted: bool = False
 
 
 class Repository:
@@ -121,6 +124,7 @@ class Repository:
             open_state=events.open_state if events else None,
             changes=events.changes if events else 0,
             failures=tuple(failures),
+            retracted=events.retracted if events else False,
         )
         _log(snapshot, result)
         return result
@@ -163,6 +167,11 @@ class Repository:
         if not position.verdict.moves_state:
             return _Events(position, None, 0)
 
+        # Closed as stale, but this message follows the last one within the limit: it was only delayed.
+        retracted = row["is_stale"] and last is not None and not position.silent_for
+        if retracted:
+            await _reopen_stale(connection, snapshot.habitat_id, last.ts)
+
         if cached is not None and cached.version == row["state_version"]:
             open_state = cached.state
         else:
@@ -176,7 +185,7 @@ class Repository:
         version = await connection.fetchval(
             ADVANCE_STATE_ROW, snapshot.habitat_id, snapshot.counter, snapshot.recorded_ts
         )
-        return _Events(position, OpenState(version, snapshot.state), len(changes))
+        return _Events(position, OpenState(version, snapshot.state), len(changes), retracted)
 
 
 async def load_open_state(connection: asyncpg.Connection, habitat_id: str) -> EventState:
@@ -235,6 +244,11 @@ async def _close_all_as_stale(connection: asyncpg.Connection, habitat_id: str, e
         await connection.execute(spec.close_all_as_stale_sql, habitat_id, ended)
 
 
+async def _reopen_stale(connection: asyncpg.Connection, habitat_id: str, ended: datetime) -> None:
+    for spec in ENTITIES.values():
+        await connection.execute(spec.reopen_stale_sql, habitat_id, ended)
+
+
 async def _write_series(connection: asyncpg.Connection, series: Series, snapshot: Snapshot) -> None:
     rows = series.args(snapshot)
     if rows:
@@ -256,6 +270,8 @@ def _log(snapshot: Snapshot, result: IngestResult) -> None:
         logger.warning("%s: late, time series only", message)
     elif position.verdict in (Verdict.DUPLICATE, Verdict.CLOCK_BACK):
         logger.info("%s: %s", message, position.verdict.value)
+    if result.retracted:
+        logger.info("%s: was only delayed, intervals closed as stale are open again", message)
     if position.lost:
         logger.warning("%s: %d message(s) lost before it", message, position.lost)
     if position.counter_reset:
