@@ -1,25 +1,42 @@
 import asyncio
-from datetime import datetime, timezone
+import os
+import sys
+from datetime import datetime, timedelta, timezone
 
 import asyncpg
 import pytest
+from alembic import command
+from alembic.script import ScriptDirectory
 
-from stager.persistence.migrator import MIGRATIONS_DIR, discover, migrate
+from stager.persistence.migrator import ALEMBIC_INI, alembic_config, migrate
 
 EVENT_TABLES = {"campaign_events", "interest_center_events", "available_band_events", "landmark_events"}
 HYPERTABLES = {"craft_telemetry", "tether_telemetry", "habitat_telemetry", "root_snapshots"}
 T0 = datetime(2026, 11, 19, 11, 13, 29, tzinfo=timezone.utc)
+HEAD = ScriptDirectory.from_config(alembic_config("postgresql://unused")).get_current_head()
+COLUMNS = """
+    SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns
+    WHERE table_schema = 'public' ORDER BY 1, 2"""
+INDEXES = "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1"
+
+
+async def version(connection) -> str | None:
+    return await connection.fetchval("SELECT version_num FROM alembic_version")
+
+
+async def downgrade(database_url: str, target: str) -> None:
+    await asyncio.to_thread(command.downgrade, alembic_config(database_url), target)
 
 
 async def test_creates_schema(database_url, connection):
-    applied = await migrate(database_url)
+    await migrate(database_url)
 
-    assert applied == [m.name for m in discover(MIGRATIONS_DIR)]
+    assert await version(connection) == HEAD
     tables = {
         row["tablename"]
         for row in await connection.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
     }
-    assert EVENT_TABLES | HYPERTABLES | {"current_habitat_state", "schema_migrations"} <= tables
+    assert EVENT_TABLES | HYPERTABLES | {"current_habitat_state", "alembic_version"} <= tables
     assert "tether_events" not in tables
 
 
@@ -66,18 +83,59 @@ async def test_band_ids_are_bigint(database_url, connection):
     assert types == {"available_band_events.band_id": "bigint", "habitat_telemetry.active_band": "bigint"}
 
 
-async def test_running_again_applies_nothing(database_url, connection):
+async def test_running_again_changes_nothing(database_url, connection):
+    await migrate(database_url)
+    columns = await connection.fetch(COLUMNS)
+
     await migrate(database_url)
 
-    assert await migrate(database_url) == []
-    assert await connection.fetchval("SELECT count(*) FROM schema_migrations") == len(discover(MIGRATIONS_DIR))
+    assert await version(connection) == HEAD
+    assert await connection.fetch(COLUMNS) == columns
 
 
-async def test_concurrent_runs_apply_each_migration_once(database_url, connection):
-    results = await asyncio.gather(*(migrate(database_url) for _ in range(3)))
+async def test_concurrent_runs_wait_for_each_other(database_url, connection):
+    """Separate processes, like two pipelines: without the lock, the second CREATE TABLE would fail."""
+    runs = [
+        await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "alembic", "upgrade", "head",
+            cwd=ALEMBIC_INI.parent, env={**os.environ, "DATABASE_URL": database_url},
+            stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
+        )
+        for _ in range(3)
+    ]
+    logs = [(await run.communicate())[1].decode() for run in runs]
 
-    applied = [name for result in results for name in result]
-    assert sorted(applied) == sorted(m.name for m in discover(MIGRATIONS_DIR))
+    assert [run.returncode for run in runs] == [0, 0, 0], logs
+    assert sum("Running upgrade  -> 001" in log for log in logs) == 1
+    assert await version(connection) == HEAD
+
+
+async def test_undoing_and_applying_again_gives_the_same_schema_and_keeps_rows(database_url, connection):
+    await migrate(database_url)
+    columns, indexes = await connection.fetch(COLUMNS), await connection.fetch(INDEXES)
+    await connection.execute(
+        "INSERT INTO habitat_telemetry (recorded_ts, habitat_id, active_band) VALUES ($1, 'habitat_01', 1)",
+        T0 - timedelta(days=30),
+    )
+    await connection.execute("SELECT compress_chunk(chunk) FROM show_chunks('habitat_telemetry') AS chunk")
+
+    await downgrade(database_url, "001")
+    assert await version(connection) == "001"
+    assert await connection.fetch(COLUMNS) != columns
+    await migrate(database_url)
+
+    assert await connection.fetch(COLUMNS) == columns
+    assert await connection.fetch(INDEXES) == indexes
+    assert await connection.fetchval("SELECT count(*) FROM habitat_telemetry") == 1
+
+
+async def test_the_first_migration_cannot_be_undone(database_url, connection):
+    await migrate(database_url)
+
+    with pytest.raises(NotImplementedError, match="delete all data"):
+        await downgrade(database_url, "base")
+
+    assert await version(connection) == "001"
 
 
 async def test_second_open_interval_for_same_key_is_rejected(database_url, connection):

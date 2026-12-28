@@ -22,7 +22,7 @@ stager/
 │   ├── timeparse.py     timestamp / captured_at rules
 │   └── parser.py        parse_message → Snapshot, or InvalidMessage
 ├── persistence/     PostgreSQL / TimescaleDB adapter
-│   ├── migrator.py      applies migrations/NNN_*.sql once, in order
+│   ├── migrator.py      brings the schema up to date with Alembic
 │   ├── storage.py       retention, compression, prune job
 │   ├── entities.py      registry: interval entity → table, columns, open/close/load SQL
 │   ├── timeseries.py    registry: time-series table → columns, insert SQL
@@ -81,6 +81,24 @@ without touching them.
 `config.py` lists every setting with its default. An environment variable wins over the YAML file named by
 `CONFIG_FILE`, which wins over the default. Docker Compose mounts `config/dev.yaml`; on OpenShift the file is
 a ConfigMap. `DATABASE_URL` contains a password, so it comes only from the environment (a Secret).
+
+## Migrations
+
+`migrations/versions/NNN_name.py` holds the schema changes: plain SQL, with an `upgrade` and a `downgrade`.
+Alembic applies the missing ones in order and stores the last one in the table `alembic_version`. There are no
+SQLAlchemy models, so it cannot write migrations by itself; SQLAlchemy and psycopg are used only here.
+
+```powershell
+python -m stager migrate                                  # what deployments run: upgrade + storage policies
+python -m alembic revision --rev-id 006 -m "craft depth"  # from stager/: a new, empty migration
+python -m alembic downgrade -1                            # undo the last one (it may delete data)
+```
+
+- Never edit a migration that has run anywhere but on your own machine; write a new one.
+- Old pods keep running while a migration is applied: add first, remove in a later release.
+- To go back in production, deploy the previous image **without** running `migrate`: that image does not know
+  the newer version, and Alembic stops with an error.
+- In SQL text, write a colon followed by a word as `\\:word`; otherwise it is read as a parameter (`::type` is fine).
 
 ## Tests
 

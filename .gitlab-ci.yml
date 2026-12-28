@@ -1,0 +1,119 @@
+# Tests, then database migrations: develop updates the dev database, main updates production.
+#
+#   merge request     tests
+#   develop           tests -> migrate-dev
+#   main              tests -> check-dev -> migrate-production (a person starts it)
+#
+# check-dev stops main when the dev database has not had the same migrations first.
+# A failed job stops the pipeline: nothing after it runs.
+#
+# Configure in GitLab, Settings > CI/CD > Variables:
+#
+#   MIGRATE_DEV          "true" switches the dev jobs on. Off until then.
+#   MIGRATE_PRODUCTION   "true" switches production on; it needs MIGRATE_DEV too.
+#
+#   and once per environment (environment scope "dev", and later "production"):
+#   DATABASE_URL         postgresql://user:password@host:5432/database   (masked, protected)
+#   CONFIG_FILE          type "File": the stager's settings, like stager/config/dev.yaml. Required, because
+#                        migrating without retention_days switches the deletion of old data off.
+#
+# Protected variables reach only protected branches: protect develop and main.
+# To go back to an earlier version, deploy its image and do not run its migrations (stager/ARCHITECTURE.md).
+
+stages: [test, dev, production]
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop" || $CI_COMMIT_BRANCH == "main"
+
+default:
+  image: python:3.12-slim
+
+variables:
+  MIGRATE_DEV: "false"
+  MIGRATE_PRODUCTION: "false"
+
+generator-tests:
+  stage: test
+  script:
+    - cd generator
+    - pip install -q -r requirements-dev.txt
+    - pytest -q
+
+stager-tests:
+  stage: test
+  services:
+    # Throwaway servers for this job only: tests never touch the dev or production database.
+    - name: timescale/timescaledb:latest-pg16
+      alias: timescaledb
+      variables:
+        POSTGRES_USER: stager
+        POSTGRES_PASSWORD: stager
+        POSTGRES_DB: habitat
+    - name: apache/kafka:4.1.0
+      alias: kafka
+      variables:
+        KAFKA_NODE_ID: "1"
+        KAFKA_PROCESS_ROLES: broker,controller
+        KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+        KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+        KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+        KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+        KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+        KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
+        KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: "1"
+        KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
+        KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
+        KAFKA_GROUP_CONSUMER_HEARTBEAT_INTERVAL_MS: "1000"
+        KAFKA_GROUP_CONSUMER_MIN_HEARTBEAT_INTERVAL_MS: "1000"
+  variables:
+    STAGER_TEST_DATABASE_URL: postgresql://stager:stager@timescaledb:5432/postgres
+    STAGER_TEST_KAFKA_BOOTSTRAP: kafka:9092
+  script:
+    - cd stager
+    - pip install -q -r requirements-dev.txt
+    - timeout 90 bash -c 'until (echo > /dev/tcp/timescaledb/5432 && echo > /dev/tcp/kafka/9092) 2>/dev/null; do sleep 1; done'
+    - pytest -q -rs
+
+.database:
+  before_script:
+    - 'test -n "$DATABASE_URL" || { echo "DATABASE_URL is not set for environment $CI_ENVIRONMENT_NAME"; exit 1; }'
+    - 'test -f "$CONFIG_FILE" || { echo "CONFIG_FILE (type File) is not set for environment $CI_ENVIRONMENT_NAME"; exit 1; }'
+    - cd stager
+    - pip install -q -r requirements.txt
+
+.migrate:
+  extends: .database
+  interruptible: false
+  script:
+    - python -m stager migrate
+    - python -m alembic current --check-heads
+
+migrate-dev:
+  extends: .migrate
+  stage: dev
+  environment: dev
+  resource_group: dev-database   # one pipeline at a time
+  rules:
+    - if: $CI_COMMIT_BRANCH == "develop" && $MIGRATE_DEV == "true"
+
+check-dev:
+  extends: .database
+  stage: dev
+  environment:
+    name: dev
+    action: verify   # reads dev's variables without recording a deployment
+  script:
+    - python ../scripts/check_migrated.py
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $MIGRATE_DEV == "true"
+
+migrate-production:
+  extends: .migrate
+  stage: production
+  environment: production
+  resource_group: production-database
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" && $MIGRATE_DEV == "true" && $MIGRATE_PRODUCTION == "true"
+      when: manual

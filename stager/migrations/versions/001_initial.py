@@ -1,3 +1,12 @@
+"""The initial tables."""
+from alembic import op
+
+revision = "001"
+down_revision = None
+
+
+def upgrade() -> None:
+    op.execute("""
 -- Initial schema: CLAUDE.md §3, with one agreed change:
 -- tethers are a time series (tether_telemetry hypertable) instead of tether_events,
 -- because the tether list is dynamic and a tether's identity is its TetherRef.
@@ -143,3 +152,8 @@ CREATE TABLE root_snapshots (
     PRIMARY KEY (habitat_id, recorded_ts, counter)
 );
 SELECT create_hypertable('root_snapshots', 'recorded_ts', chunk_time_interval => INTERVAL '7 days', if_not_exists => TRUE);
+""")
+
+
+def downgrade() -> None:
+    raise NotImplementedError("001 creates every table: undoing it would delete all data")

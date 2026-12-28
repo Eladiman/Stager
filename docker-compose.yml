@@ -133,7 +133,7 @@ services:
       retries: 20
 
   stager-migrate:
-    # One-shot: applies pending migrations and exits (a Job on OpenShift).
+    # One-shot: applies pending migrations and exits (a CI pipeline runs the same command elsewhere).
     build: ./stager
     image: habitat-stager:latest
     command: ["python", "-m", "stager", "migrate"]
