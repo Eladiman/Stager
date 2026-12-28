@@ -1,10 +1,32 @@
-"""Settings tests: defaults, environment variables and invalid values."""
+"""Settings tests: defaults, environment variables, the configuration file and invalid values."""
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from stager.config import Settings
+
+DEV_FILE = Path(__file__).resolve().parents[2] / "config" / "dev.yaml"
+
+
+@pytest.fixture(autouse=True)
+def no_config_file(monkeypatch):
+    monkeypatch.delenv("CONFIG_FILE", raising=False)
+
+
+@pytest.fixture
+def config_file(monkeypatch, tmp_path):
+    """Write this text as the configuration file."""
+    for name in ("RETENTION_DAYS", "KAFKA_TOPIC"):
+        monkeypatch.delenv(name, raising=False)
+
+    def write(text: str) -> None:
+        path = tmp_path / "config.yaml"
+        path.write_text(text, encoding="utf-8")
+        monkeypatch.setenv("CONFIG_FILE", str(path))
+
+    return write
 
 
 def test_ingestion_defaults(monkeypatch):
@@ -86,3 +108,46 @@ def test_stale_limit_must_be_positive(monkeypatch):
     monkeypatch.setenv("STALE_AFTER_SECONDS", "0")
     with pytest.raises(ValidationError):
         Settings()
+
+
+def test_file_replaces_defaults_and_leaves_the_rest(config_file):
+    config_file("retention_days: 3\n")
+    settings = Settings()
+    assert settings.retention == timedelta(days=3)
+    assert settings.kafka_topic == "habitat.telemetry"
+
+
+def test_environment_wins_over_the_file(config_file, monkeypatch):
+    config_file("retention_days: 3\nkafka_topic: from.file\n")
+    monkeypatch.setenv("RETENTION_DAYS", "9")
+    settings = Settings()
+    assert (settings.retention_days, settings.kafka_topic) == (9, "from.file")
+
+
+@pytest.mark.parametrize("text", ["", "# only a comment\n", "retention_days:\n"])
+def test_file_without_values_keeps_the_defaults(config_file, text):
+    config_file(text)
+    assert Settings().retention is None
+
+
+@pytest.mark.parametrize("text", ["retention_dayz: 3\n", "retention_days: 0\n", "retention_days: soon\n"])
+def test_file_with_an_unknown_name_or_bad_value_is_rejected(config_file, text):
+    config_file(text)
+    with pytest.raises(ValidationError, match="retention_day"):
+        Settings()
+
+
+def test_missing_file_is_an_error(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_FILE", str(tmp_path / "missing.yaml"))
+    with pytest.raises(FileNotFoundError, match="missing.yaml"):
+        Settings()
+
+
+def test_dev_file_is_valid_and_holds_no_password(monkeypatch):
+    for name in ("RETENTION_DAYS", "KAFKA_BOOTSTRAP_SERVERS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CONFIG_FILE", str(DEV_FILE))
+    settings = Settings()
+    assert (settings.retention_days, settings.kafka_bootstrap_servers) == (1, "kafka:9092")
+    names = [line.split(":")[0] for line in DEV_FILE.read_text(encoding="utf-8").splitlines()]
+    assert "database_url" not in names

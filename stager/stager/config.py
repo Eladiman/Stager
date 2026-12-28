@@ -1,7 +1,14 @@
-"""Stager settings. Every field is read from the environment variable of the same name.
+"""Stager settings. Each value comes from the first place that has it:
 
-Environment variables:
+    1. the environment variable of the same name
+    2. the YAML file named by CONFIG_FILE, if set (a ConfigMap on OpenShift), with lower-case names
+    3. the default below
+
+Read once at startup. An unknown name in the file is an error, so a typo cannot go unnoticed.
+
+Settings:
     DATABASE_URL            postgresql://stager:stager@localhost:5432/habitat
+                            Contains a password: environment only (a Secret), never in the file.
     LOG_LEVEL               INFO
 
     storage (applied by `python -m stager migrate`):
@@ -37,14 +44,21 @@ Environment variables:
 """
 from __future__ import annotations
 
+import os
 from datetime import timedelta
+from pathlib import Path
 
 from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import (
+    BaseSettings,
+    PydanticBaseSettingsSource,
+    SettingsConfigDict,
+    YamlConfigSettingsSource,
+)
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     database_url: str = "postgresql://stager:stager@localhost:5432/habitat"
     log_level: str = "INFO"
@@ -68,6 +82,24 @@ class Settings(BaseSettings):
     shutdown_grace_seconds: float = Field(default=20.0, gt=0)
     health_port: int = Field(default=8081, ge=0, le=65535)
     liveness_timeout_seconds: float = Field(default=120.0, gt=0)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        **_: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Where values come from, strongest first: arguments, environment, CONFIG_FILE, defaults."""
+        path = os.environ.get("CONFIG_FILE")
+        if not path:
+            return init_settings, env_settings
+        if not Path(path).is_file():  # the library would silently ignore it
+            raise FileNotFoundError(f"CONFIG_FILE does not exist: {path}")
+        return init_settings, env_settings, YamlConfigSettingsSource(
+            settings_cls, yaml_file=path, yaml_file_encoding="utf-8"
+        )
 
     @property
     def retention(self) -> timedelta | None:

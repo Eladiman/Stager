@@ -8,7 +8,9 @@
 #
 # Kafka UI (messages per partition, browse messages): http://localhost:8080
 # Database (TimescaleDB): localhost:5432, user/password stager/stager, database habitat
-#   data older than RETENTION_DAYS (default 1) is deleted automatically
+#   data older than retention_days (1) is deleted automatically
+#
+# Stager settings: stager/config/dev.yaml. After a change: docker compose up -d --force-recreate stager-migrate stager
 #
 # Profiles:
 #   load      one extra generator simulating many habitats fast (LOAD_HABITAT_RANGE, LOAD_INTERVAL_SECONDS)
@@ -137,9 +139,9 @@ services:
     command: ["python", "-m", "stager", "migrate"]
     environment:
       DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
-      # Dev keeps 1 day of data in 1-hour chunks; production leaves RETENTION_DAYS unset (keep).
-      RETENTION_DAYS: ${RETENTION_DAYS:-1}
-      CHUNK_INTERVAL_HOURS: ${CHUNK_INTERVAL_HOURS:-1}
+      CONFIG_FILE: /etc/stager/dev.yaml
+    volumes:
+      - ./stager/config:/etc/stager:ro   # a ConfigMap on OpenShift
     depends_on:
       timescaledb:
         condition: service_healthy
@@ -152,8 +154,9 @@ services:
     command: ["python", "-m", "stager", "run"]
     environment:
       DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
-      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      LOG_LEVEL: ${STAGER_LOG_LEVEL:-INFO}
+      CONFIG_FILE: /etc/stager/dev.yaml
+    volumes:
+      - ./stager/config:/etc/stager:ro
     depends_on:
       stager-migrate:
         condition: service_completed_successfully
