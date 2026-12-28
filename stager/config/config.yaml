@@ -1,0 +1,30 @@
+# Every setting of the stager except DATABASE_URL, which contains a password and stays an environment
+# variable. The values are for docker compose on a developer's PC.
+#
+# Not part of the image: each deployment mounts its own file and names it in CONFIG_FILE.
+# Read once at startup. An unknown name stops the stager. More details: stager/config.py.
+
+# --- kafka
+kafka_bootstrap_servers: kafka:9092
+kafka_topic: habitat.telemetry             # read; message key = habitat id
+kafka_dlq_topic: habitat.telemetry.dlq     # invalid messages go here
+kafka_group_id: stager                     # shared by all stager pods
+commit_interval_seconds: 1                 # how often finished offsets are committed
+max_in_flight_per_partition: 1000          # read but not written yet; reading pauses at this many
+
+# --- storage, applied by `python -m stager migrate`
+retention_days: 1                          # older data is DELETED; remove the line to keep it forever
+chunk_interval_hours: 1                    # keep it well below the retention; 168 (7 days) for long retention
+
+# --- ingestion
+enable_raw_snapshots: true                 # also store each message as received
+reorder_hold_seconds: 1.5                  # how long to wait for a missing earlier message
+stale_after_seconds: 30                    # a habitat silent for longer is closed as stale
+watchdog_interval_seconds: 5               # how often to look for silent habitats
+
+# --- runtime
+log_level: INFO
+database_pool_size: 10                     # connections per pod
+health_port: 8081                          # /healthz, /readyz, /metrics
+liveness_timeout_seconds: 120              # /healthz fails when reading has not moved for this long
+shutdown_grace_seconds: 20                 # time to finish writes; keep it below the pod's termination grace period

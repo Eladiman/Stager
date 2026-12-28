@@ -3,11 +3,12 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from stager.config import Settings
 
-DEV_FILE = Path(__file__).resolve().parents[2] / "config" / "dev.yaml"
+REPOSITORY_FILE = Path(__file__).resolve().parents[2] / "config" / "config.yaml"
 
 
 @pytest.fixture(autouse=True)
@@ -143,11 +144,14 @@ def test_missing_file_is_an_error(monkeypatch, tmp_path):
         Settings()
 
 
-def test_dev_file_is_valid_and_holds_no_password(monkeypatch):
+def test_repository_file_is_valid(monkeypatch):
     for name in ("RETENTION_DAYS", "KAFKA_BOOTSTRAP_SERVERS"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("CONFIG_FILE", str(DEV_FILE))
+    monkeypatch.setenv("CONFIG_FILE", str(REPOSITORY_FILE))
     settings = Settings()
     assert (settings.retention_days, settings.kafka_bootstrap_servers) == (1, "kafka:9092")
-    names = [line.split(":")[0] for line in DEV_FILE.read_text(encoding="utf-8").splitlines()]
-    assert "database_url" not in names
+
+
+def test_repository_file_lists_every_setting_except_the_secret():
+    names = yaml.safe_load(REPOSITORY_FILE.read_text(encoding="utf-8")).keys()
+    assert names == Settings.model_fields.keys() - {"database_url"}

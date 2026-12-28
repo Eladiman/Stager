@@ -79,8 +79,9 @@ without touching them.
 ## Configuration
 
 `config.py` lists every setting with its default. An environment variable wins over the YAML file named by
-`CONFIG_FILE`, which wins over the default. Docker Compose mounts `config/dev.yaml`; on OpenShift the file is
-a ConfigMap. `DATABASE_URL` contains a password, so it comes only from the environment (a Secret).
+`CONFIG_FILE`, which wins over the default. `config/config.yaml` lists every
+setting, with the values Docker Compose uses. It is not part of the image: each deployment (a separate Helm
+project) mounts its own file. Only `DATABASE_URL` is set in the environment (a Secret): it contains a password.
 
 ## Migrations
 
