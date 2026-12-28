@@ -77,21 +77,21 @@ def messages_per_partition() -> dict[int, int]:
     return counts
 
 
-def applied_migrations() -> list[str]:
-    """Migration files recorded by stager-migrate; empty until it has finished."""
+def schema_version() -> str:
+    """The last migration stager-migrate applied; empty until the first one."""
     output = compose(
         "exec", "-T", "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tAc",
-        "SELECT name FROM schema_migrations ORDER BY version",
+        "SELECT version_num FROM alembic_version",
         check=False,
     )
-    return [line.strip() for line in output.splitlines() if line.strip().endswith(".sql")]
+    return next((line.strip() for line in output.splitlines() if line.strip().isdigit()), "")
 
 
-def wait_for_migrations(timeout_seconds: float) -> list[str]:
+def wait_for_migrations(timeout_seconds: float) -> str:
     deadline = time.monotonic() + timeout_seconds
-    while not (migrations := applied_migrations()) and time.monotonic() < deadline:
+    while not (version := schema_version()) and time.monotonic() < deadline:
         time.sleep(2)
-    return migrations
+    return version
 
 
 def rows_per_habitat() -> dict[str, tuple[int, int]]:
@@ -129,8 +129,8 @@ def report_rows(rows: dict[str, tuple[int, int]]) -> None:
         print(f"  {habitat:<12} {telemetry:>5} / {events}")
 
 
-def report_migrations(migrations: list[str]) -> None:
-    print(f"Database migrations applied: {', '.join(migrations) or 'none'}")
+def report_migrations(version: str) -> None:
+    print(f"Database schema version: {version or 'none'}")
 
 
 def report(sends: dict[str, int], partitions: dict[int, int]) -> None:
@@ -172,9 +172,9 @@ def main() -> int:
     compose("up", "-d", "--build", *services)
 
     try:
-        migrations = wait_for_migrations(args.timeout)
-        report_migrations(migrations)
-        if not migrations:
+        version = wait_for_migrations(args.timeout)
+        report_migrations(version)
+        if not version:
             print("SMOKE TEST FAILED: database migrations did not run. Recent logs:")
             print(compose("logs", "--no-color", "--tail", "40", "stager-migrate", check=False))
             return 1
