@@ -64,7 +64,7 @@ Invoke-Step "Stager unit and integration tests" {
 Invoke-Step "What the stager wrote, and who reads what" {
     docker compose exec -T timescaledb psql -U stager -d habitat -c @'
 SELECT habitat_id, count(*) AS messages, min(recorded_ts) AS first, max(recorded_ts) AS last
-FROM habitat_telemetry GROUP BY habitat_id ORDER BY 1;
+FROM stager.habitat_telemetry GROUP BY habitat_id ORDER BY 1;
 '@
     docker compose exec -T kafka /opt/kafka/bin/kafka-consumer-groups.sh `
         --bootstrap-server localhost:9092 --describe --group stager --members --verbose
@@ -72,5 +72,5 @@ FROM habitat_telemetry GROUP BY habitat_id ORDER BY 1;
 
 $url = "http://localhost:8080/ui/clusters/dev/all-topics/habitat.telemetry"
 Write-Host "`nPreview running on $(git branch --show-current). Kafka UI: $url" -ForegroundColor Green
-Write-Host "Database (DataGrip): localhost:5432, database habitat, user/password stager/stager" -ForegroundColor Green
+Write-Host "Database (DataGrip): localhost:5432, database habitat, schema stager, user/password stager/stager" -ForegroundColor Green
 if (-not $NoBrowser) { Start-Process $url }

@@ -42,7 +42,8 @@ async def apply_storage_policies(
                 )
 
         await connection.execute(
-            "SELECT delete_job(job_id) FROM timescaledb_information.jobs WHERE proc_name = $1",
+            "SELECT delete_job(job_id) FROM timescaledb_information.jobs"
+            " WHERE proc_schema = current_schema() AND proc_name = $1",  # not another schema's job
             PRUNE_PROCEDURE,
         )
         if retention is not None:

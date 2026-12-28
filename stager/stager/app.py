@@ -23,7 +23,7 @@ import asyncpg
 from stager.config import Settings
 from stager.messaging import DeadLetterProducer, TelemetryConsumer
 from stager.monitoring import Health, Metrics, build_app, serve
-from stager.persistence import Repository
+from stager.persistence import Repository, server_settings
 from stager.pipeline import MeteredStore, Processor, Watchdog, metered_dead_letter
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,10 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
     """Consume until `stop` is set (by default: on SIGTERM or SIGINT)."""
     stop = stop or _stop_on_signals()
     pod = socket.gethostname()  # the pod name on OpenShift: names this member in the Kafka group
-    pool = await asyncpg.create_pool(settings.database_url, min_size=1, max_size=settings.database_pool_size)
+    pool = await asyncpg.create_pool(
+        settings.database_url, min_size=1, max_size=settings.database_pool_size,
+        server_settings=server_settings(settings.database_schema),
+    )
     dead_letter = DeadLetterProducer(
         settings.kafka_bootstrap_servers, settings.kafka_dlq_topic,
         source_topic=settings.kafka_topic, client_id=f"{pod}-dead-letter",

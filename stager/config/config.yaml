@@ -12,6 +12,9 @@ kafka_group_id: stager                     # shared by all stager pods
 commit_interval_seconds: 1                 # how often finished offsets are committed
 max_in_flight_per_partition: 1000          # read but not written yet; reading pauses at this many
 
+# --- database
+database_schema: stager                    # the schema that holds our tables, apart from other teams'
+
 # --- storage, applied by `python -m stager migrate`
 retention_days: 1                          # older data is DELETED; remove the line to keep it forever
 chunk_interval_hours: 1                    # keep it well below the retention; 168 (7 days) for long retention

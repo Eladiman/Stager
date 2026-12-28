@@ -17,6 +17,7 @@ from stager.domain import Verdict
 from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
 from stager.pipeline import Processor, Retry
+from tests.integration.database import IN_SCHEMA, SCHEMA
 
 T0 = datetime(2026, 12, 15, 14, 55, 44, tzinfo=timezone.utc)
 ISRAEL = timezone(timedelta(hours=2))
@@ -62,8 +63,8 @@ class DeadLetters:
 
 @pytest.fixture
 async def repository(database_url):
-    await migrate(database_url)
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=4)
+    await migrate(database_url, SCHEMA)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=4, **IN_SCHEMA)
     yield Repository(pool, stale_after=timedelta(seconds=30))
     await pool.close()
 

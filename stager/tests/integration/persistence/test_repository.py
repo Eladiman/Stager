@@ -17,6 +17,7 @@ from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
 from stager.persistence.repository import SWEEP_LOCK_KEY
 from stager.pipeline import OpenStateCache
+from tests.integration.database import IN_SCHEMA, SCHEMA
 
 WHALES = 1414962377  # a landmark id in the fixture message
 EVENT_TABLES = ("campaign_events", "interest_center_events", "available_band_events", "landmark_events")
@@ -54,8 +55,8 @@ class Station:
 
 @pytest.fixture
 async def pool(database_url):
-    await migrate(database_url)
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2)
+    await migrate(database_url, SCHEMA)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2, **IN_SCHEMA)
     yield pool
     await pool.close()
 

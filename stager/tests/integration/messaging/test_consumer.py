@@ -16,6 +16,7 @@ from stager.messaging import DeadLetterProducer, TelemetryConsumer
 from stager.persistence import Repository
 from stager.persistence.migrator import migrate
 from stager.pipeline import Processor
+from tests.integration.database import IN_SCHEMA, SCHEMA
 from tests.integration.kafka_helpers import HABITATS, TIMEOUT, WHALES, committed, count, eventually
 
 
@@ -45,8 +46,8 @@ class Stager:
 
 @pytest.fixture
 async def pool(database_url):
-    await migrate(database_url)
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=10)
+    await migrate(database_url, SCHEMA)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=10, **IN_SCHEMA)
     yield pool
     await pool.close()
 

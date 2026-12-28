@@ -12,14 +12,16 @@ import pytest
 from stager.app import run
 from stager.config import Settings
 from stager.persistence.migrator import migrate
+from tests.integration.database import IN_SCHEMA, SCHEMA
 from tests.integration.kafka_helpers import HABITATS, T0, committed, count, eventually
 
 
 @pytest.fixture
 async def settings(database_url, kafka_bootstrap, topics) -> Settings:
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     return Settings(
         database_url=database_url,
+        database_schema=SCHEMA,
         kafka_bootstrap_servers=kafka_bootstrap,
         kafka_topic=topics[0],
         kafka_dlq_topic=topics[1],
@@ -33,7 +35,7 @@ async def settings(database_url, kafka_bootstrap, topics) -> Settings:
 
 @pytest.fixture
 async def pool(database_url):
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2, **IN_SCHEMA)
     yield pool
     await pool.close()
 

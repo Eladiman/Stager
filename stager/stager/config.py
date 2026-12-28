@@ -18,6 +18,10 @@ Settings:
     LOG_FILE_MAX_MB         10. A new file starts at this size.
     LOG_FILE_COUNT          4. Files kept, the current one included; older ones are deleted.
 
+    database:
+    DATABASE_SCHEMA         stager. The schema that holds our tables; `migrate` creates it when it is missing.
+                            Changing it later does not move existing tables.
+
     storage (applied by `python -m stager migrate`):
     RETENTION_DAYS          unset = keep data forever.
                             N = delete hypertable data and closed event intervals older than N days.
@@ -74,6 +78,7 @@ class Settings(BaseSettings):
     log_file_max_mb: int = Field(default=10, ge=1)
     log_file_count: int = Field(default=4, ge=2)  # with 1, Python never rotates and the file grows forever
 
+    database_schema: str = Field(default="stager", pattern=r"^[a-z_][a-z0-9_]{0,62}$")
     retention_days: int | None = Field(default=None, ge=1)
     chunk_interval_hours: int = Field(default=7 * 24, ge=1)
 

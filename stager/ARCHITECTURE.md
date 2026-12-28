@@ -22,6 +22,7 @@ stager/
 │   ├── timeparse.py     timestamp / captured_at rules
 │   └── parser.py        parse_message → Snapshot, or InvalidMessage
 ├── persistence/     PostgreSQL / TimescaleDB adapter
+│   ├── connection.py    the search path that lets SQL find our schema
 │   ├── migrator.py      brings the schema up to date with Alembic
 │   ├── storage.py       retention, compression, prune job
 │   ├── entities.py      registry: interval entity → table, columns, open/close/load SQL
@@ -84,6 +85,17 @@ without touching them.
 setting, with the values Docker Compose uses. It is not part of the image: each deployment (a separate Helm
 project) mounts its own file. Only `DATABASE_URL` is set in the environment (a Secret): it contains a password.
 
+## Database schema
+
+All tables, Alembic's `alembic_version` included, live in the PostgreSQL schema `database_schema`, because the
+database is shared with other teams. SQL names tables without the schema: every connection is opened with
+`server_settings(schema)` (`persistence/connection.py`), which puts our schema first in the search path.
+A procedure that TimescaleDB runs by itself has no such connection, so it needs its own search path (migration 006).
+
+`migrate` creates the schema when it is missing; otherwise the user needs no right to create schemas.
+TimescaleDB must be installed in the database already, with its functions in `public`.
+Your own queries: `stager.habitat_telemetry`, or `SET search_path TO stager, public` first.
+
 ## Logs
 
 Readable text always goes to stdout. With `log_file` set, `run` also writes JSON lines there for a log collector:
@@ -99,7 +111,7 @@ SQLAlchemy models, so it cannot write migrations by itself; SQLAlchemy and psyco
 
 ```powershell
 python -m stager migrate                                  # what deployments run: upgrade + storage policies
-python -m alembic revision --rev-id 006 -m "craft depth"  # from stager/: a new, empty migration
+python -m alembic revision --rev-id 007 -m "craft depth"  # from stager/: a new, empty migration
 python -m alembic downgrade -1                            # undo the last one (it may delete data)
 ```
 

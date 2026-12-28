@@ -161,3 +161,10 @@ def test_log_file_must_be_able_to_rotate(monkeypatch):
     monkeypatch.setenv("LOG_FILE_COUNT", "1")
     with pytest.raises(ValidationError):
         Settings()
+
+
+@pytest.mark.parametrize("name", ["", "Stager", "my-schema", 'x"; DROP TABLE t', "1st"])
+def test_schema_must_be_a_simple_name(monkeypatch, name):
+    monkeypatch.setenv("DATABASE_SCHEMA", name)
+    with pytest.raises(ValidationError):
+        Settings()

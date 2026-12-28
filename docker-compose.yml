@@ -7,7 +7,7 @@
 #   HABITAT_03_MODE=stale
 #
 # Kafka UI (messages per partition, browse messages): http://localhost:8080
-# Database (TimescaleDB): localhost:5432, user/password stager/stager, database habitat
+# Database (TimescaleDB): localhost:5432, user/password stager/stager, database habitat, schema stager
 #   data older than retention_days (1) is deleted automatically
 #
 # Stager settings: stager/config/config.yaml. After a change: docker compose up -d --force-recreate stager-migrate stager

@@ -18,8 +18,8 @@ from stager.persistence import apply_storage_policies, connect_with_retry, migra
 
 
 async def migrate_and_configure(settings: Settings) -> None:
-    await migrate(settings.database_url)
-    connection = await connect_with_retry(settings.database_url)
+    await migrate(settings.database_url, settings.database_schema)
+    connection = await connect_with_retry(settings.database_url, settings.database_schema)
     try:
         await apply_storage_policies(connection, settings.chunk_interval, settings.retention)
     finally:
