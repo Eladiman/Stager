@@ -10,7 +10,13 @@ Read once at startup. An unknown name in the file is an error, so a typo cannot 
 Settings:
     DATABASE_URL            postgresql://stager:stager@localhost:5432/habitat
                             Contains a password: environment only (a Secret), never in the file.
+
+    logs:
     LOG_LEVEL               INFO
+    LOG_FILE                unset = stdout only. A path = `run` also writes JSON lines there, for a log
+                            collector such as a Fluent Bit sidecar. The folder must exist.
+    LOG_FILE_MAX_MB         10. A new file starts at this size.
+    LOG_FILE_COUNT          4. Files kept, the current one included; older ones are deleted.
 
     storage (applied by `python -m stager migrate`):
     RETENTION_DAYS          unset = keep data forever.
@@ -62,7 +68,11 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(frozen=True, extra="forbid")
 
     database_url: str = "postgresql://stager:stager@localhost:5432/habitat"
+
     log_level: str = "INFO"
+    log_file: Path | None = None
+    log_file_max_mb: int = Field(default=10, ge=1)
+    log_file_count: int = Field(default=4, ge=2)  # with 1, Python never rotates and the file grows forever
 
     retention_days: int | None = Field(default=None, ge=1)
     chunk_interval_hours: int = Field(default=7 * 24, ge=1)

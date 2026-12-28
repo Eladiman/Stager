@@ -163,7 +163,8 @@ class Repository:
                 await connection.execute(MARK_STALE, row["habitat_id"])
         for row in silent:
             logger.warning(
-                "%s: silent since %s, open intervals closed as stale", row["habitat_id"], row["last_seen_ts"]
+                "%s: silent since %s, open intervals closed as stale", row["habitat_id"], row["last_seen_ts"],
+                extra={"habitat_id": row["habitat_id"]},
             )
         return tuple(row["habitat_id"] for row in silent)
 
@@ -271,20 +272,26 @@ def _anything_open(state: EventState) -> bool:
 
 def _log(snapshot: Snapshot, result: IngestResult) -> None:
     message = f"{snapshot.habitat_id} #{snapshot.counter}"
+    about = {"habitat_id": snapshot.habitat_id, "counter": snapshot.counter}  # searchable fields
     for failure in result.failures:
-        logger.error("%s: part %s rolled back: %s", message, failure.part, failure.error)
+        logger.error(
+            "%s: part %s rolled back: %s", message, failure.part, failure.error, extra=about | {"part": failure.part}
+        )
     position = result.position
     if position is None:
         return
     if position.verdict is Verdict.LATE:
-        logger.warning("%s: late, time series only", message)
+        logger.warning("%s: late, time series only", message, extra=about)
     elif position.verdict in (Verdict.DUPLICATE, Verdict.CLOCK_BACK):
-        logger.info("%s: %s", message, position.verdict.value)
+        logger.info("%s: %s", message, position.verdict.value, extra=about)
     if result.retracted:
-        logger.info("%s: was only delayed, intervals closed as stale are open again", message)
+        logger.info("%s: was only delayed, intervals closed as stale are open again", message, extra=about)
     if position.lost:
-        logger.warning("%s: %d message(s) lost before it", message, position.lost)
+        logger.warning("%s: %d message(s) lost before it", message, position.lost, extra=about | {"lost": position.lost})
     if position.counter_reset:
-        logger.warning("%s: counter reset (producer restart)", message)
+        logger.warning("%s: counter reset (producer restart)", message, extra=about)
     if position.silent_for:
-        logger.warning("%s: silent for %s before it", message, position.silent_for)
+        logger.warning(
+            "%s: silent for %s before it", message, position.silent_for,
+            extra=about | {"silent_seconds": position.silent_for.total_seconds()},
+        )

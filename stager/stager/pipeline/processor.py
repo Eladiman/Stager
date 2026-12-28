@@ -168,7 +168,10 @@ class Processor:
             try:
                 last = await self._store.last_seen(habitat_id)
             except Exception:
-                logger.warning("%s: could not read its last message; starting without it", habitat_id, exc_info=True)
+                logger.warning(
+                    "%s: could not read its last message; starting without it", habitat_id,
+                    exc_info=True, extra={"habitat_id": habitat_id},
+                )
                 last = None
             self._buffer.seed(habitat_id, last)
 
@@ -184,7 +187,9 @@ class Processor:
     def _report_crash(self, habitat_id: str, task: asyncio.Task[None]) -> None:
         if task.cancelled() or task.exception() is None:
             return
-        logger.critical("worker %s stopped", task.get_name(), exc_info=task.exception())
+        logger.critical(
+            "worker %s stopped", task.get_name(), exc_info=task.exception(), extra={"habitat_id": habitat_id}
+        )
         if self._workers.get(habitat_id) is task:  # not already released to another pod
             self._crashed.add(habitat_id)
 
@@ -216,7 +221,8 @@ class Processor:
             except Exception:
                 pause = self._retry.pause(attempt)
                 logger.error(
-                    "%s #%d: write failed, retrying in %.1f s", habitat_id, item.snapshot.counter, pause, exc_info=True
+                    "%s #%d: write failed, retrying in %.1f s", habitat_id, item.snapshot.counter, pause,
+                    exc_info=True, extra={"habitat_id": habitat_id, "counter": item.snapshot.counter},
                 )
                 self._stuck.add(habitat_id)
                 attempt += 1
