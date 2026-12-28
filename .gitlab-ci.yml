@@ -14,7 +14,7 @@
 #
 #   and once per environment (environment scope "dev", and later "production"):
 #   DATABASE_URL         postgresql://user:password@host:5432/database   (masked, protected)
-#   CONFIG_FILE          type "File": the stager's settings, like stager/config/dev.yaml. Required, because
+#   CONFIG_FILE          type "File": the stager's settings, like stager/config/config.yaml. Required, because
 #                        migrating without retention_days switches the deletion of old data off.
 #
 # Protected variables reach only protected branches: protect develop and main.

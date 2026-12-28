@@ -4,6 +4,7 @@
     2. the YAML file named by CONFIG_FILE, if set (a ConfigMap on OpenShift), with lower-case names
     3. the default below
 
+By convention everything except DATABASE_URL is set in the file; `config/config.yaml` lists it all.
 Read once at startup. An unknown name in the file is an error, so a typo cannot go unnoticed.
 
 Settings:
@@ -12,7 +13,7 @@ Settings:
     LOG_LEVEL               INFO
 
     storage (applied by `python -m stager migrate`):
-    RETENTION_DAYS          unset = keep data forever (production default).
+    RETENTION_DAYS          unset = keep data forever.
                             N = delete hypertable data and closed event intervals older than N days.
     CHUNK_INTERVAL_HOURS    168 (7 days). Size of new hypertable chunks; retention drops whole
                             chunks, so keep it well below RETENTION_DAYS (e.g. 1 hour for 1 day).

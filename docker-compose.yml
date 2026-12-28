@@ -1,4 +1,4 @@
-# Dev environment. Production runs on OpenShift (see deploy/openshift).
+# For local development only. Deployments (dev, production) live in a separate Helm project.
 #
 # Broker: generators publish to Kafka by default. To use RabbitMQ instead:
 #   MESSAGE_BROKER=rabbitmq docker compose --profile rabbitmq up -d
@@ -10,7 +10,7 @@
 # Database (TimescaleDB): localhost:5432, user/password stager/stager, database habitat
 #   data older than retention_days (1) is deleted automatically
 #
-# Stager settings: stager/config/dev.yaml. After a change: docker compose up -d --force-recreate stager-migrate stager
+# Stager settings: stager/config/config.yaml. After a change: docker compose up -d --force-recreate stager-migrate stager
 #
 # Profiles:
 #   load      one extra generator simulating many habitats fast (LOAD_HABITAT_RANGE, LOAD_INTERVAL_SECONDS)
@@ -139,7 +139,7 @@ services:
     command: ["python", "-m", "stager", "migrate"]
     environment:
       DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
-      CONFIG_FILE: /etc/stager/dev.yaml
+      CONFIG_FILE: /etc/stager/config.yaml
     volumes:
       - ./stager/config:/etc/stager:ro   # a ConfigMap on OpenShift
     depends_on:
@@ -154,7 +154,7 @@ services:
     command: ["python", "-m", "stager", "run"]
     environment:
       DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
-      CONFIG_FILE: /etc/stager/dev.yaml
+      CONFIG_FILE: /etc/stager/config.yaml
     volumes:
       - ./stager/config:/etc/stager:ro
     depends_on:
