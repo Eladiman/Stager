@@ -155,3 +155,9 @@ def test_repository_file_is_valid(monkeypatch):
 def test_repository_file_lists_every_setting_except_the_secret():
     names = yaml.safe_load(REPOSITORY_FILE.read_text(encoding="utf-8")).keys()
     assert names == Settings.model_fields.keys() - {"database_url"}
+
+
+def test_log_file_must_be_able_to_rotate(monkeypatch):
+    monkeypatch.setenv("LOG_FILE_COUNT", "1")
+    with pytest.raises(ValidationError):
+        Settings()

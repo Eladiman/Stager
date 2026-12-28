@@ -22,8 +22,13 @@ reorder_hold_seconds: 1.5                  # how long to wait for a missing earl
 stale_after_seconds: 30                    # a habitat silent for longer is closed as stale
 watchdog_interval_seconds: 5               # how often to look for silent habitats
 
-# --- runtime
+# --- logs
 log_level: INFO
+log_file:                                  # empty: stdout only. For a sidecar: /var/log/stager/stager.log (JSON)
+log_file_max_mb: 10                        # a new file starts at this size
+log_file_count: 4                          # files kept, the current one included: at most 40 MB of disk
+
+# --- runtime
 database_pool_size: 10                     # connections per pod
 health_port: 8081                          # /healthz, /readyz, /metrics
 liveness_timeout_seconds: 120              # /healthz fails when reading has not moved for this long

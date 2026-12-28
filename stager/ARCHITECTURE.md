@@ -31,8 +31,9 @@ stager/
 │   ├── consumer.py      KIP-848 group member: consume → processor, pause/resume, commit; rebalance
 │   ├── dead_letter.py   invalid messages to the DLQ topic, unchanged, with the reason in headers
 │   └── offsets.py       per partition: commit only up to the lowest unfinished message
-├── monitoring/      what the outside can ask a pod
+├── monitoring/      what a pod tells the outside
 │   ├── health.py        why the pod is not alive / not ready
+│   ├── logs.py          text on stdout, JSON lines in a rotating file for a log collector
 │   ├── metrics.py       the pod's numbers (Prometheus), three of them per habitat
 │   └── server.py        the web server: /healthz, /readyz and /metrics
 └── pipeline/        orchestration over time
@@ -73,7 +74,7 @@ without touching them.
 | Private names | a leading `_` (`_slots`) means "used only in this module" |
 | Immutability | domain objects are frozen dataclasses with tuples and read-only mappings |
 | Errors | each layer raises its own error type (`InvalidMessage`); other exceptions are bugs and must surface |
-| Logging | `logger = logging.getLogger(__name__)` in every module |
+| Logging | `logger = logging.getLogger(__name__)` in every module; values worth searching for go in `extra`, e.g. `habitat_id` |
 | Types | type hints on every function signature |
 
 ## Configuration
@@ -82,6 +83,13 @@ without touching them.
 `CONFIG_FILE`, which wins over the default. `config/config.yaml` lists every
 setting, with the values Docker Compose uses. It is not part of the image: each deployment (a separate Helm
 project) mounts its own file. Only `DATABASE_URL` is set in the environment (a Secret): it contains a password.
+
+## Logs
+
+Readable text always goes to stdout. With `log_file` set, `run` also writes JSON lines there for a log collector:
+in the cluster a Fluent Bit sidecar reads the file from a volume shared by the pod and sends the lines on. The
+stager rotates the file (`log_file_max_mb` x `log_file_count` at most) and keeps no lines in memory. If the
+collector falls behind by that much, the oldest lines are lost and the stager keeps working.
 
 ## Migrations
 
@@ -114,7 +122,7 @@ tests/
 │   ├── test_config.py
 │   ├── domain/          test_diff.py, test_ordering.py
 │   ├── messaging/       test_consumer.py, test_dead_letter.py, test_offsets.py
-│   ├── monitoring/      test_health.py, test_metrics.py (through a real local web server)
+│   ├── monitoring/      test_health.py, test_metrics.py (through a real local web server), test_logs.py
 │   ├── parsing/         test_parser.py, test_timeparse.py
 │   ├── persistence/     test_migrator.py (migration files only), test_entities.py, test_timeseries.py
 │   └── pipeline/        test_buffer.py, test_cache.py, test_metered.py, test_processor.py (a crashed worker), test_watchdog.py

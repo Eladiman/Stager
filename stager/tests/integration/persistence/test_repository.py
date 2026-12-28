@@ -192,6 +192,22 @@ async def test_silence_closes_open_intervals_as_stale_and_reopens(station, conne
     ) == at(66)
 
 
+async def test_log_lines_carry_searchable_fields(station, caplog):
+    await station.ping(9, 0)
+    await station.ping(12, 66)  # 10 and 11 are missing, after a silence
+    await station.ping(8, -5)   # late
+
+    fields = [
+        {name: value for name, value in vars(record).items() if name in ("habitat_id", "counter", "lost", "silent_seconds")}
+        for record in caplog.records if record.name == "stager.persistence.repository"
+    ]
+    assert fields == [
+        {"habitat_id": "habitat_01", "counter": 12, "lost": 2},
+        {"habitat_id": "habitat_01", "counter": 12, "silent_seconds": 66.0},
+        {"habitat_id": "habitat_01", "counter": 8},
+    ]
+
+
 # ----------------------------------------------------------------------------- silent habitats
 # The fixture's messages are days old, so `last_seen_ts` always looks silent here; `updated_at` decides.
 

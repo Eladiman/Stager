@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import logging
 
 from stager.app import run
 from stager.config import Settings
+from stager.monitoring import configure_logging
 from stager.persistence import apply_storage_policies, connect_with_retry, migrate
 
 
@@ -34,13 +34,13 @@ def main() -> None:
     args = parser.parse_args()
 
     settings = Settings()
-    logging.basicConfig(
-        level=settings.log_level,
-        format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
-    )
     if args.command == "migrate":
+        configure_logging(settings.log_level)  # no file: a pipeline or Job has no log folder or collector
         asyncio.run(migrate_and_configure(settings))
     elif args.command == "run":
+        configure_logging(
+            settings.log_level, settings.log_file, max_mb=settings.log_file_max_mb, count=settings.log_file_count
+        )
         asyncio.run(run(settings))
 
 
