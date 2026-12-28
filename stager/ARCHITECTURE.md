@@ -12,7 +12,7 @@ nothing about Kafka or the database; adapters sit at the edges; the pipeline wir
 stager/
 ├── __main__.py      the CLI: `python -m stager migrate | run`
 ├── app.py           composition root: builds the pool, repository, processor, watchdog, producers and consumer; runs the pod
-├── config.py        settings from environment variables (12-factor)
+├── config.py        settings: environment variables, then the CONFIG_FILE yaml, then defaults
 ├── domain/          the core: value objects and pure rules — no I/O
 │   ├── snapshot.py      Snapshot, EventState, rows
 │   ├── diff.py          open state vs new state → Close / Open changes
@@ -75,6 +75,12 @@ without touching them.
 | Errors | each layer raises its own error type (`InvalidMessage`); other exceptions are bugs and must surface |
 | Logging | `logger = logging.getLogger(__name__)` in every module |
 | Types | type hints on every function signature |
+
+## Configuration
+
+`config.py` lists every setting with its default. An environment variable wins over the YAML file named by
+`CONFIG_FILE`, which wins over the default. Docker Compose mounts `config/dev.yaml`; on OpenShift the file is
+a ConfigMap. `DATABASE_URL` contains a password, so it comes only from the environment (a Secret).
 
 ## Tests
 
