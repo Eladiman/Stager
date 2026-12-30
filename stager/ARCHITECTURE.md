@@ -113,6 +113,12 @@ WHERE habitat_id = 'habitat_05' AND started_ts <= '2026-12-30 10:03+02'
   AND (ended_ts IS NULL OR ended_ts > '2026-12-30 10:03+02');
 ```
 
+## The last message of each habitat
+
+`latest_snapshots` has one row per habitat: its newest message, complete and as received, so also the bands and
+landmarks that are not active. A late message never overwrites a newer one. The history of full messages,
+`root_snapshots`, is off by default (`enable_raw_snapshots`).
+
 ## Database schema
 
 All tables, Alembic's `alembic_version` included, live in the PostgreSQL schema `database_schema`, because the
@@ -140,7 +146,7 @@ SQLAlchemy models, so it cannot write migrations by itself; SQLAlchemy and psyco
 
 ```powershell
 python -m stager migrate                                  # what deployments run: upgrade + storage policies
-python -m alembic revision --rev-id 008 -m "craft depth"  # from stager/: a new, empty migration
+python -m alembic revision --rev-id 009 -m "craft depth"  # from stager/: a new, empty migration
 python -m alembic downgrade -1                            # undo the last one (it may delete data)
 ```
 

@@ -71,7 +71,7 @@ async def start(pool, kafka_bootstrap, topics):
 
 async def table_counts(pool) -> dict[str, int]:
     tables = ("habitat_telemetry", "craft_telemetry", "tether_telemetry", "root_snapshots", "campaign_events",
-              "interest_center_events", "active_band_events", "landmark_events")
+              "interest_center_events", "active_band_events", "landmark_events", "latest_snapshots")
     return {table: await count(pool, table) for table in tables}
 
 

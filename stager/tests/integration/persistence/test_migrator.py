@@ -39,7 +39,7 @@ async def test_creates_schema(database_url, connection):
         row["tablename"]
         for row in await connection.fetch("SELECT tablename FROM pg_tables WHERE schemaname = $1", SCHEMA)
     }
-    assert EVENT_TABLES | HYPERTABLES | {"current_habitat_state", "alembic_version"} <= tables
+    assert EVENT_TABLES | HYPERTABLES | {"current_habitat_state", "latest_snapshots", "alembic_version"} <= tables
     assert not {"tether_events", "available_band_events"} & tables
 
 

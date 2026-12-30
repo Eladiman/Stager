@@ -174,6 +174,46 @@ async def test_active_band_history(station, connection):
     ]
 
 
+# ----------------------------------------------------------------------------- the last message
+
+
+async def latest(connection) -> list[tuple]:
+    rows = await connection.fetch("SELECT habitat_id, counter, recorded_ts, raw_payload FROM latest_snapshots ORDER BY 1")
+    return [(row["habitat_id"], row["counter"], row["recorded_ts"], json.loads(row["raw_payload"])) for row in rows]
+
+
+async def test_latest_is_overwritten_per_habitat(station, connection):
+    other = {**station.message(9, 0), "target_habitat": "habitat_02"}
+    await station.send(other)
+    await station.ping(9, 0)
+    newest = station.message(10, 5)
+    await station.send(newest)
+
+    assert await latest(connection) == [("habitat_01", 10, at(5), newest), ("habitat_02", 9, T0, other)]
+
+
+@pytest.mark.parametrize(("counter", "t"), [(10, 5), (8, -5)], ids=["duplicate", "late"])
+async def test_old_message_does_not_overwrite_the_latest(station, connection, counter, t):
+    await station.ping(9, 0)
+    newest = station.message(10, 5)
+    await station.send(newest)
+
+    old = {**station.message(counter, t), "status": "old"}
+    await station.send(old)
+
+    assert await latest(connection) == [("habitat_01", 10, at(5), newest)]
+
+
+async def test_failed_latest_part_keeps_the_others(station, connection):
+    await connection.execute("ALTER TABLE latest_snapshots ADD CONSTRAINT test_reject CHECK (counter < 0)")
+
+    result = await station.ping(9, 0)
+
+    assert [failure.part for failure in result.failures] == ["latest"]
+    assert await open_rows(connection) == OPEN
+    assert (await counts(connection, SERIES_TABLES))["habitat_telemetry"] == 1
+
+
 # ----------------------------------------------------------------------------- ordering
 
 

@@ -34,7 +34,7 @@ ROWS_PER_HABITAT = """
                         SELECT habitat_id FROM landmark_events) AS all_events
                     GROUP BY habitat_id)
     SELECT messages.habitat_id, messages.n, coalesce(events.n, 0)
-    FROM messages LEFT JOIN events USING (habitat_id) ORDER BY 1"""
+    FROM messages JOIN latest_snapshots USING (habitat_id) LEFT JOIN events USING (habitat_id) ORDER BY 1"""
 SENT_LINE = re.compile(r" sent counter=\d+ ")
 MIN_SENDS_PER_GENERATOR = 2
 
