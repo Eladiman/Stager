@@ -45,10 +45,11 @@ def entity_samples(habitat_message: dict) -> dict:
     from stager.domain.diff import ONLY
     from stager.parsing import parse_message
 
+    next(lm for lm in habitat_message["data"]["landmarks"] if lm["id"] == WHALES)["engaged"] = 1
     state = parse_message("habitat_01", json.dumps(habitat_message)).state
     return {
         Entity.CAMPAIGN: (ONLY, state.campaign),
         Entity.INTEREST_CENTER: (ONLY, state.interest_center),
-        Entity.BAND: (2, state.bands[2]),
+        Entity.ACTIVE_BAND: (ONLY, state.active_band),
         Entity.LANDMARK: (WHALES, state.landmarks[WHALES]),
     }

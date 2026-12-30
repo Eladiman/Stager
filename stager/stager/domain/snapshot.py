@@ -28,9 +28,14 @@ class InterestCenter:
 
 
 @dataclass(frozen=True)
+class ActiveBand:
+    band_id: int
+    band_name: str | None  # None: the message names no band with this id
+
+
+@dataclass(frozen=True)
 class Landmark:
     landmark_name: str
-    engaged: int
 
 
 @dataclass(frozen=True)
@@ -39,8 +44,8 @@ class EventState:
 
     campaign: Campaign | None
     interest_center: InterestCenter | None
-    bands: Mapping[int, str]  # band_id -> band_name
-    landmarks: Mapping[int, Landmark]  # landmark_id -> landmark
+    active_band: ActiveBand | None
+    landmarks: Mapping[int, Landmark]  # landmark_id -> landmark, active ones only
 
 
 @dataclass(frozen=True)

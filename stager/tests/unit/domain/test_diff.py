@@ -5,12 +5,16 @@ import json
 
 import pytest
 
-from stager.domain import NOTHING_OPEN, Campaign, Close, Entity, InterestCenter, Landmark, Open
+from stager.domain import NOTHING_OPEN, ActiveBand, Campaign, Close, Entity, InterestCenter, Landmark, Open
 from stager.domain import diff_keyed, diff_state
 from stager.domain.diff import ONLY
 from stager.parsing import parse_message
 
 WHALES = 1414962377  # a landmark id in the fixture
+
+
+def landmark(message: dict, landmark_id: int = WHALES) -> dict:
+    return next(lm for lm in message["data"]["landmarks"] if lm["id"] == landmark_id)
 
 
 def state_of(message: dict):
@@ -59,27 +63,56 @@ def test_unchanged_ping_changes_nothing(before, message):
     assert diff_state(before, state_of(message)) == ()
 
 
-def test_landmark_engaged_closes_and_reopens(before, message):
-    whales = next(lm for lm in message["data"]["landmarks"] if lm["id"] == WHALES)
-    whales["engaged"] = 1
-    assert diff_state(before, state_of(message)) == (
-        Close(Entity.LANDMARK, WHALES),
-        Open(Entity.LANDMARK, WHALES, Landmark("whales", 1)),
+def test_landmark_opens_when_it_becomes_active(before, message):
+    landmark(message)["engaged"] = 1
+    assert diff_state(before, state_of(message)) == (Open(Entity.LANDMARK, WHALES, Landmark("whales")),)
+
+
+@pytest.mark.parametrize("how", ["not active any more", "gone from the list"])
+def test_active_landmark_only_closes(message, how):
+    landmark(message)["engaged"] = 1
+    active = state_of(message)
+    if how == "not active any more":
+        landmark(message)["engaged"] = 0
+    else:
+        message["data"]["landmarks"].remove(landmark(message))
+    assert diff_state(active, state_of(message)) == (Close(Entity.LANDMARK, WHALES),)
+
+
+def test_active_landmark_renamed_closes_and_opens(message):
+    landmark(message)["engaged"] = 1
+    active = state_of(message)
+    landmark(message)["name"] = "blue whales"
+    assert diff_state(active, state_of(message)) == (
+        Close(Entity.LANDMARK, WHALES), Open(Entity.LANDMARK, WHALES, Landmark("blue whales")),
     )
 
 
-def test_band_renamed_and_band_removed(before, message):
-    message["data"]["available_bands"] = [{"id": 1, "name": "noam"}, {"id": 2, "name": "elad_v2"}]
+def test_inactive_landmarks_and_bands_change_nothing(before, message):
+    landmark(message)["name"] = "renamed"
+    message["data"]["landmarks"].pop(0)
+    message["data"]["landmarks"].append({"id": 5, "name": "new", "engaged": 0})
+    message["data"]["available_bands"] = [{"id": 1, "name": "noam"}, {"id": 2, "name": "renamed"}, {"id": 4, "name": "dana"}]
+    assert diff_state(before, state_of(message)) == ()
+
+
+def test_active_band_switched(before, message):
+    message["data"]["active_band"] = 2
     assert diff_state(before, state_of(message)) == (
-        Close(Entity.BAND, 2),
-        Close(Entity.BAND, 3),
-        Open(Entity.BAND, 2, "elad_v2"),
+        Close(Entity.ACTIVE_BAND, ONLY), Open(Entity.ACTIVE_BAND, ONLY, ActiveBand(2, "elad")),
     )
 
 
-def test_band_added_only_opens(before, message):
-    message["data"]["available_bands"].append({"id": 4, "name": "dana"})
-    assert diff_state(before, state_of(message)) == (Open(Entity.BAND, 4, "dana"),)
+def test_active_band_renamed(before, message):
+    message["data"]["available_bands"][0]["name"] = "noam_v2"
+    assert diff_state(before, state_of(message)) == (
+        Close(Entity.ACTIVE_BAND, ONLY), Open(Entity.ACTIVE_BAND, ONLY, ActiveBand(1, "noam_v2")),
+    )
+
+
+def test_no_active_band_only_closes(before, message):
+    message["data"]["active_band"] = None
+    assert diff_state(before, state_of(message)) == (Close(Entity.ACTIVE_BAND, ONLY),)
 
 
 def test_new_campaign_closes_and_opens(before, message):
@@ -116,21 +149,21 @@ def test_no_interest_center_only_closes(before, message):
 def test_first_message_opens_everything(before):
     changes = diff_state(NOTHING_OPEN, before)
     assert all(isinstance(change, Open) for change in changes)
-    assert len(changes) == 1 + 1 + 3 + 6  # campaign, interest center, 3 bands, 6 landmarks
+    assert [change.entity for change in changes] == [Entity.CAMPAIGN, Entity.INTEREST_CENTER, Entity.ACTIVE_BAND]
 
 
 def test_everything_gone_only_closes(before):
     changes = diff_state(before, NOTHING_OPEN)
     assert all(isinstance(change, Close) for change in changes)
-    assert len(changes) == 11
+    assert len(changes) == 3
 
 
 def test_closes_come_before_opens(before, message):
     message["data"]["campaigns"][0]["id"] = 1197
     message["data"]["available_bands"][0]["name"] = "noam_v2"
-    message["data"]["landmarks"][0]["engaged"] = 1
+    landmark(message)["engaged"] = 1
     kinds = [type(change) for change in diff_state(before, state_of(message))]
-    assert kinds == [Close, Close, Close, Open, Open, Open]
+    assert kinds == [Close, Close, Open, Open, Open]
 
 
 def test_same_input_gives_same_output(before, message):
