@@ -5,11 +5,13 @@ from pathlib import Path
 
 import pytest
 import yaml
+from dotenv import dotenv_values
 from pydantic import BaseModel, ValidationError
 
 from stager.config import Settings
 
 REPOSITORY_FILE = Path(__file__).resolve().parents[2] / "config" / "config.yaml"
+LOCAL_ENV_TEMPLATE = Path(__file__).resolve().parents[2] / "local.env.example"
 
 
 @pytest.fixture(autouse=True)
@@ -164,6 +166,21 @@ def names_in(values: dict) -> dict:
 def test_repository_file_lists_every_setting_except_the_secrets():
     listed = names_in(yaml.safe_load(REPOSITORY_FILE.read_text(encoding="utf-8")))
     assert listed == {name: value for name, value in names_of(Settings).items() if name not in SECRETS}
+
+
+def test_local_env_template_uses_existing_names(monkeypatch):
+    """The environment ignores unknown names, so a wrong one in the template would silently do nothing."""
+    values = dotenv_values(LOCAL_ENV_TEMPLATE, interpolate=False)
+    for name, value in values.items():
+        known = names_of(Settings)
+        for part in name.lower().split("__"):
+            assert part in known, name
+            known = known[part]
+        monkeypatch.setenv(name, value)
+    settings = Settings()
+    assert settings.kafka.bootstrap_servers == ["node-1:9092", "node-2:9092", "node-3:9092"]
+    assert settings.input.kafka.group_id == "stager-yourname"
+    assert settings.output.kafka.topics.dead_letter == "habitat.telemetry.dlq.test"
 
 
 def test_secured_cluster_with_several_nodes(config_file, monkeypatch):

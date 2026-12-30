@@ -87,6 +87,20 @@ setting, with the values Docker Compose uses. It is not part of the image: each 
 project) mounts its own file. Only the secrets are set in the environment (a Secret): `DATABASE_URL`,
 `KAFKA_USERNAME` and `KAFKA_PASSWORD`. A setting inside a section is `INPUT__KAFKA__GROUP_ID` there.
 
+### Running it without Docker
+
+It needs Python 3.12, and a Kafka and a TimescaleDB that the computer can reach. In this folder:
+
+1. `py -3.12 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`
+2. Copy `local.env.example` to `local.env` and fill it in. Git ignores the copy.
+3. PyCharm: module `stager`, parameters `run`, this folder as working directory, `local.env` as the
+   environment file. In PowerShell, load the file into the terminal:
+
+   ```powershell
+   Get-Content local.env | Where-Object { $_ -match '^\w+=' } | ForEach-Object { $name, $value = $_ -split '=', 2; Set-Item "env:$name" $value }
+   ```
+4. `python -m stager migrate` once, then `python -m stager run`.
+
 ## Database schema
 
 All tables, Alembic's `alembic_version` included, live in the PostgreSQL schema `database_schema`, because the
