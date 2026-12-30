@@ -1,16 +1,31 @@
-# Every setting of the stager except DATABASE_URL, which contains a password and stays an environment
-# variable. The values are for docker compose on a developer's PC.
+# Every setting of the stager except the secrets, which stay environment variables:
+# DATABASE_URL, KAFKA_USERNAME and KAFKA_PASSWORD. The values are for docker compose on a developer's PC.
 #
 # Not part of the image: each deployment mounts its own file and names it in CONFIG_FILE.
 # Read once at startup. An unknown name stops the stager. More details: stager/config.py.
 
-# --- kafka
-kafka_bootstrap_servers: kafka:9092
-kafka_topic: habitat.telemetry             # read; message key = habitat id
-kafka_dlq_topic: habitat.telemetry.dlq     # invalid messages go here
-kafka_group_id: stager                     # shared by all stager pods
-commit_interval_seconds: 1                 # how often finished offsets are committed
-max_in_flight_per_partition: 1000          # read but not written yet; reading pauses at this many
+# --- the kafka cluster
+kafka:
+  bootstrap_servers:                       # one line per node of the cluster
+    - kafka:9092
+  security_protocol: PLAINTEXT             # no login; SASL_PLAINTEXT = username and password
+  sasl_mechanism:                          # with a login: SCRAM-SHA-256, SCRAM-SHA-512 or PLAIN
+  message_max_bytes: 1000000               # the largest message Kafka accepts
+
+# --- what the stager reads
+input:
+  kafka:
+    topics:                                # one topic; message key = habitat id
+      - habitat.telemetry
+    group_id: stager                       # shared by all stager pods
+    commit_interval_seconds: 1             # how often finished offsets are committed
+    max_messages_in_parallel_total: 5000   # per pod: read but not written yet; reading pauses at this many
+
+# --- what the stager writes to kafka (the data itself goes to the database)
+output:
+  kafka:
+    topics:
+      dead_letter: habitat.telemetry.dlq   # invalid messages
 
 # --- database
 database_schema: stager                    # the schema that holds our tables, apart from other teams'

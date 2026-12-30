@@ -21,25 +21,28 @@ import socket
 import asyncpg
 
 from stager.config import Settings
-from stager.messaging import DeadLetterProducer, TelemetryConsumer
+from stager.messaging import DeadLetterProducer, KafkaConnection, TelemetryConsumer
 from stager.monitoring import Health, Metrics, build_app, serve
 from stager.persistence import Repository, server_settings
 from stager.pipeline import MeteredStore, Processor, Watchdog, metered_dead_letter
 
 logger = logging.getLogger(__name__)
 
+MAX_BATCH = 500  # messages taken from Kafka at once
+
 
 async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
     """Consume until `stop` is set (by default: on SIGTERM or SIGINT)."""
     stop = stop or _stop_on_signals()
     pod = socket.gethostname()  # the pod name on OpenShift: names this member in the Kafka group
+    kafka, source = _kafka_connection(settings), settings.input.kafka
+    [topic] = source.topics
     pool = await asyncpg.create_pool(
         settings.database_url, min_size=1, max_size=settings.database_pool_size,
         server_settings=server_settings(settings.database_schema),
     )
     dead_letter = DeadLetterProducer(
-        settings.kafka_bootstrap_servers, settings.kafka_dlq_topic,
-        source_topic=settings.kafka_topic, client_id=f"{pod}-dead-letter",
+        kafka, settings.output.kafka.topics.dead_letter, source_topic=topic, client_id=f"{pod}-dead-letter"
     )
     repository = Repository(pool, stale_after=settings.stale_after, raw_snapshots=settings.enable_raw_snapshots)
     metrics = Metrics()
@@ -50,17 +53,18 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
     processor = Processor(
         store,
         hold_seconds=settings.reorder_hold_seconds,
-        max_in_flight=settings.max_in_flight_per_partition,
+        max_in_flight=source.max_messages_in_parallel_total,
         dead_letter=metered_dead_letter(dead_letter.send, metrics),
     )
     consumer = TelemetryConsumer(
         processor,
-        bootstrap_servers=settings.kafka_bootstrap_servers,
-        topic=settings.kafka_topic,
-        group_id=settings.kafka_group_id,
-        commit_interval=settings.commit_interval_seconds,
+        connection=kafka,
+        topic=topic,
+        group_id=source.group_id,
+        commit_interval=source.commit_interval_seconds,
         release_grace=settings.shutdown_grace_seconds,
         client_id=pod,
+        batch_size=min(MAX_BATCH, source.max_messages_in_parallel_total),
     )
     _watch(metrics, consumer, processor)
     health = Health(consumer, processor, repository.ping, stuck_after=settings.liveness_timeout_seconds)
@@ -68,7 +72,7 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
         asyncio.create_task(_stop_when(stop, consumer)),
         asyncio.create_task(watchdog.run(), name="watchdog"),
     ]
-    logger.info("stager %s: reading %s as group %s", pod, settings.kafka_topic, settings.kafka_group_id)
+    logger.info("stager %s: reading %s as group %s", pod, topic, source.group_id)
     try:
         async with serve(build_app(health, metrics.registry), settings.health_port):
             await consumer.run()
@@ -80,6 +84,18 @@ async def run(settings: Settings, stop: asyncio.Event | None = None) -> None:
         await dead_letter.close()
         await pool.close()
         logger.info("stager %s: stopped", pod)
+
+
+def _kafka_connection(settings: Settings) -> KafkaConnection:
+    cluster, password = settings.kafka, settings.kafka_password
+    return KafkaConnection(
+        bootstrap_servers=cluster.bootstrap_servers,
+        security_protocol=cluster.security_protocol,
+        sasl_mechanism=cluster.sasl_mechanism,
+        username=settings.kafka_username,
+        password=password.get_secret_value() if password else None,
+        message_max_bytes=cluster.message_max_bytes,
+    )
 
 
 def _watch(metrics: Metrics, consumer: TelemetryConsumer, processor: Processor) -> None:

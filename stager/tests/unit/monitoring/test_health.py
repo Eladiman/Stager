@@ -13,6 +13,7 @@ class Pod:
     def __init__(self) -> None:
         self.last_beat = time.monotonic()
         self.reading = True
+        self.login_refused = False
         self.crashed: frozenset[str] = frozenset()
         self.database_error: Exception | None = None
 
@@ -67,3 +68,10 @@ async def test_not_reading_yet_is_not_ready(pod, get):
     pod.reading = False
 
     assert await get("/readyz") == (503, "not reading from Kafka yet")
+
+
+async def test_refused_kafka_login_is_not_ready_but_alive(pod, get):
+    pod.login_refused = True
+
+    assert await get("/readyz") == (503, "Kafka refuses the login")
+    assert await get("/healthz") == (200, "ok")  # a restart does not fix a password

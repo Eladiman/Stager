@@ -124,13 +124,17 @@ class Processor:
         """Habitats whose worker stopped on a bug: nothing writes them until the pod restarts."""
         return frozenset(self._crashed)
 
-    def should_pause(self, partition: int) -> bool:
+    def should_pause(self, partition: int, sharing: int) -> bool:
         """Stop reading this partition: one of its habitats cannot be written, or too much is in flight."""
-        return self._has_stuck(partition) or self.unfinished(partition) >= self._max_in_flight
+        return self._has_stuck(partition) or self.unfinished(partition) >= self._share(sharing)
 
-    def may_resume(self, partition: int) -> bool:
+    def may_resume(self, partition: int, sharing: int) -> bool:
         """Read a paused partition again: nothing on it is stuck, and the backlog is down to half."""
-        return not self._has_stuck(partition) and self.unfinished(partition) <= self._max_in_flight // 2
+        return not self._has_stuck(partition) and self.unfinished(partition) <= self._share(sharing) // 2
+
+    def _share(self, sharing: int) -> int:
+        """One partition's part of MAX_IN_FLIGHT, so a stuck one cannot use up the room of the others."""
+        return max(1, self._max_in_flight // sharing)
 
     async def release(self, partitions: Collection[int], grace: float) -> dict[int, int]:
         """Hand partitions to another pod: let each of their habitats finish the write in progress (up to

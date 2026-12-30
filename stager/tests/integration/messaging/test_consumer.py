@@ -12,7 +12,7 @@ import asyncpg
 import pytest
 from confluent_kafka import Consumer, TopicPartition
 
-from stager.messaging import DeadLetterProducer, TelemetryConsumer
+from stager.messaging import DeadLetterProducer, KafkaConnection, TelemetryConsumer
 from stager.persistence import Repository
 from stager.persistence.migrator import migrate
 from stager.pipeline import Processor
@@ -25,14 +25,15 @@ class Stager:
 
     def __init__(self, pool: asyncpg.Pool, bootstrap: str, topics: tuple[str, str], group: str) -> None:
         topic, dlq = topics
+        connection = KafkaConnection([bootstrap])
         self.group = group
-        self.dead_letter = DeadLetterProducer(bootstrap, dlq, source_topic=topic)
+        self.dead_letter = DeadLetterProducer(connection, dlq, source_topic=topic)
         self.processor = Processor(
             Repository(pool, stale_after=timedelta(seconds=30)),
             hold_seconds=0.2, max_in_flight=1000, dead_letter=self.dead_letter.send,
         )
         self.consumer = TelemetryConsumer(
-            self.processor, bootstrap_servers=bootstrap, topic=topic, group_id=group,
+            self.processor, connection=connection, topic=topic, group_id=group,
             commit_interval=0.2, release_grace=5.0, client_id=f"stager-test-{uuid.uuid4().hex[:4]}",
         )
         self.task = asyncio.create_task(self.consumer.run())

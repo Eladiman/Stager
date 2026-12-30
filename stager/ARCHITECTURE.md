@@ -29,6 +29,7 @@ stager/
 │   ├── timeseries.py    registry: time-series table → columns, insert SQL
 │   └── repository.py    one message = one transaction, a savepoint per part; closes silent habitats
 ├── messaging/       Kafka adapter
+│   ├── connection.py    the cluster's nodes and the login, shared by both clients
 │   ├── consumer.py      KIP-848 group member: consume → processor, pause/resume, commit; rebalance
 │   ├── dead_letter.py   invalid messages to the DLQ topic, unchanged, with the reason in headers
 │   └── offsets.py       per partition: commit only up to the lowest unfinished message
@@ -83,7 +84,8 @@ without touching them.
 `config.py` lists every setting with its default. An environment variable wins over the YAML file named by
 `CONFIG_FILE`, which wins over the default. `config/config.yaml` lists every
 setting, with the values Docker Compose uses. It is not part of the image: each deployment (a separate Helm
-project) mounts its own file. Only `DATABASE_URL` is set in the environment (a Secret): it contains a password.
+project) mounts its own file. Only the secrets are set in the environment (a Secret): `DATABASE_URL`,
+`KAFKA_USERNAME` and `KAFKA_PASSWORD`. A setting inside a section is `INPUT__KAFKA__GROUP_ID` there.
 
 ## Database schema
 
