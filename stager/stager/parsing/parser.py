@@ -15,6 +15,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from stager.domain import (
+    ActiveBand,
     Campaign,
     CraftRow,
     EventState,
@@ -183,9 +184,9 @@ def _event_state(data: RawData) -> EventState:
     return EventState(
         campaign=_current_campaign(data),
         interest_center=_interest_center(data.interest_center),
-        bands=MappingProxyType({band.id: band.name for band in data.available_bands}),
+        active_band=_active_band(data),
         landmarks=MappingProxyType(
-            {lm.id: Landmark(lm.name, lm.engaged) for lm in data.landmarks}
+            {lm.id: Landmark(lm.name) for lm in data.landmarks if lm.engaged}  # inactive ones are not stored
         ),
     )
 
@@ -196,6 +197,13 @@ def _current_campaign(data: RawData) -> Campaign | None:
         return None
     current = max(data.campaigns, key=lambda campaign: campaign.id)
     return Campaign(current.id, current.name, current.start_epoch)
+
+
+def _active_band(data: RawData) -> ActiveBand | None:
+    if data.active_band is None:
+        return None
+    names = {band.id: band.name for band in data.available_bands}
+    return ActiveBand(data.active_band, names.get(data.active_band))
 
 
 def _interest_center(center: RawInterestCenter | None) -> InterestCenter | None:

@@ -71,7 +71,7 @@ async def start(pool, kafka_bootstrap, topics):
 
 async def table_counts(pool) -> dict[str, int]:
     tables = ("habitat_telemetry", "craft_telemetry", "tether_telemetry", "root_snapshots", "campaign_events",
-              "interest_center_events", "available_band_events", "landmark_events")
+              "interest_center_events", "active_band_events", "landmark_events")
     return {table: await count(pool, table) for table in tables}
 
 
@@ -129,7 +129,7 @@ async def test_reading_everything_again_changes_nothing(start, produce, pool, ka
 
     assert await table_counts(pool) == before
     whales = await pool.fetchval("SELECT count(*) FROM landmark_events WHERE landmark_id = $1", WHALES)
-    assert whales == 4  # per habitat: engaged 0 closed at #2, engaged 1 open: the change recorded once
+    assert whales == 2  # per habitat: active since #2, recorded once
 
 
 # ----------------------------------------------------------------------------- two pods in one group

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from stager.domain import Campaign, CraftRow, InterestCenter, Landmark, TetherRow
+from stager.domain import ActiveBand, Campaign, CraftRow, InterestCenter, Landmark, TetherRow
 from stager.parsing import InvalidMessage, parse_message
 
 PLACEHOLDER = {"CraftClass": "NARWAL", "HullId": 0, "Tether": -1, "lat": 0, "long": 0, "Roll": 0, "ModuleId": 0}
@@ -71,15 +71,14 @@ def test_event_state(msg):
     assert state.interest_center == InterestCenter(
         425061916, "Unknown (153.0986105,-26.4820928)", -26.4820928, 153.0986105, 0, 1797346502248
     )
-    assert state.bands == {1: "noam", 2: "elad", 3: "michel"}
-    assert state.landmarks[1414962377] == Landmark("whales", 0)
-    assert len(state.landmarks) == 6
+    assert state.active_band == ActiveBand(1, "noam")
+    assert state.landmarks == {}  # none of the six is active
 
 
 def test_event_state_cannot_be_changed(msg):
     state = parse(msg).state
     with pytest.raises(TypeError):
-        state.bands[9] = "new"  # type: ignore[index]
+        state.landmarks[9] = Landmark("new")  # type: ignore[index]
 
 
 def test_raw_json_is_the_message_as_received(msg):
@@ -87,6 +86,26 @@ def test_raw_json_is_the_message_as_received(msg):
 
 
 # ----------------------------------------------------------------------------- event state rules
+
+
+@pytest.mark.parametrize("engaged", [1, 2, -1])
+def test_only_active_landmarks_are_kept(msg, engaged):
+    msg["data"]["landmarks"][1]["engaged"] = engaged
+    assert parse(msg).state.landmarks == {1414962377: Landmark("whales")}
+
+
+@pytest.mark.parametrize("how", ["missing", "null"])
+def test_no_active_band_means_none(msg, how):
+    if how == "missing":
+        del msg["data"]["active_band"]
+    else:
+        msg["data"]["active_band"] = None
+    assert parse(msg).state.active_band is None
+
+
+def test_active_band_without_a_name(msg):
+    msg["data"]["active_band"] = 77
+    assert parse(msg).state.active_band == ActiveBand(77, None)
 
 
 def test_highest_campaign_id_wins_if_several_are_sent(msg):
@@ -122,7 +141,7 @@ def test_empty_lists_are_valid(msg):
     for section in ("available_bands", "landmarks", "tethers", "craft"):
         msg["data"][section] = []
     snapshot = parse(msg)
-    assert (snapshot.state.bands, snapshot.state.landmarks, snapshot.crafts, snapshot.tethers) == ({}, {}, (), ())
+    assert (snapshot.state.active_band, snapshot.state.landmarks, snapshot.crafts, snapshot.tethers) == (ActiveBand(1, None), {}, (), ())
 
 
 def test_stub_craft_from_the_spec_sample_is_a_placeholder(msg):
@@ -279,7 +298,7 @@ def test_band_ids_may_exceed_int32(msg):
     msg["data"]["available_bands"][0]["id"] = 5_000_000_000
     msg["data"]["active_band"] = 5_000_000_000
     snapshot = parse(msg)
-    assert 5_000_000_000 in snapshot.state.bands
+    assert snapshot.state.active_band == ActiveBand(5_000_000_000, "noam")
     assert snapshot.habitat.active_band == 5_000_000_000
 
 

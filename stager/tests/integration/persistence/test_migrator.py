@@ -13,7 +13,7 @@ from alembic.script import ScriptDirectory
 from stager.persistence.migrator import ALEMBIC_INI, alembic_config, migrate
 from tests.integration.database import SCHEMA
 
-EVENT_TABLES = {"campaign_events", "interest_center_events", "available_band_events", "landmark_events"}
+EVENT_TABLES = {"campaign_events", "interest_center_events", "active_band_events", "landmark_events"}
 HYPERTABLES = {"craft_telemetry", "tether_telemetry", "habitat_telemetry", "root_snapshots"}
 T0 = datetime(2026, 11, 19, 11, 13, 29, tzinfo=timezone.utc)
 HEAD = ScriptDirectory.from_config(alembic_config("postgresql://unused", SCHEMA)).get_current_head()
@@ -40,7 +40,7 @@ async def test_creates_schema(database_url, connection):
         for row in await connection.fetch("SELECT tablename FROM pg_tables WHERE schemaname = $1", SCHEMA)
     }
     assert EVENT_TABLES | HYPERTABLES | {"current_habitat_state", "alembic_version"} <= tables
-    assert "tether_events" not in tables
+    assert not {"tether_events", "available_band_events"} & tables
 
 
 async def test_hypertables_use_7_day_chunks_and_compression(database_url, connection):
@@ -81,9 +81,23 @@ async def test_band_ids_are_bigint(database_url, connection):
     types = dict(await connection.fetch(
         "SELECT table_name || '.' || column_name, data_type FROM information_schema.columns "
         "WHERE (table_name, column_name) IN "
-        "(('available_band_events', 'band_id'), ('habitat_telemetry', 'active_band'))"
+        "(('active_band_events', 'band_id'), ('habitat_telemetry', 'active_band'))"
     ))
-    assert types == {"available_band_events.band_id": "bigint", "habitat_telemetry.active_band": "bigint"}
+    assert types == {"active_band_events.band_id": "bigint", "habitat_telemetry.active_band": "bigint"}
+
+
+async def test_only_active_landmarks_survive_007(database_url, connection):
+    await asyncio.to_thread(command.upgrade, alembic_config(database_url, SCHEMA), "006")
+    for landmark_id, engaged, ended in ((1, 0, None), (2, 0, T0), (3, 1, T0), (4, 1, None)):
+        await connection.execute(
+            "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, engaged, started_ts, ended_ts) "
+            "VALUES ('habitat_01', $1, 'sharks', $2, $3, $4)", landmark_id, engaged, T0, ended
+        )
+
+    await migrate(database_url, SCHEMA)
+
+    rows = await connection.fetch("SELECT landmark_id, ended_ts FROM landmark_events ORDER BY 1")
+    assert [tuple(row) for row in rows] == [(3, T0), (4, None)]
 
 
 async def test_running_again_changes_nothing(database_url, connection):
@@ -144,15 +158,15 @@ async def test_the_first_migration_cannot_be_undone(database_url, connection):
 async def test_second_open_interval_for_same_key_is_rejected(database_url, connection):
     await migrate(database_url, SCHEMA)
     insert = (
-        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, engaged, started_ts, ended_ts) "
-        "VALUES ('habitat_01', 7, 'sharks', $1, $2, $3)"
+        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, started_ts, ended_ts) "
+        "VALUES ('habitat_01', 7, 'sharks', $1, $2)"
     )
-    await connection.execute(insert, 0, T0, T0)  # closed rows may repeat
-    await connection.execute(insert, 0, T0, T0)
-    await connection.execute(insert, 1, T0, None)  # one open row is fine
+    await connection.execute(insert, T0, T0)  # closed rows may repeat
+    await connection.execute(insert, T0, T0)
+    await connection.execute(insert, T0, None)  # one open row is fine
 
     with pytest.raises(asyncpg.UniqueViolationError):
-        await connection.execute(insert, 0, T0, None)
+        await connection.execute(insert, T0, None)
 
 
 async def test_one_open_campaign_per_habitat(database_url, connection):

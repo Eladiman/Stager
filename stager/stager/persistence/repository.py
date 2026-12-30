@@ -208,7 +208,7 @@ async def load_open_state(connection: asyncpg.Connection, habitat_id: str) -> Ev
     return EventState(
         campaign=open_by_entity[Entity.CAMPAIGN].get(ONLY),
         interest_center=open_by_entity[Entity.INTEREST_CENTER].get(ONLY),
-        bands=MappingProxyType(open_by_entity[Entity.BAND]),
+        active_band=open_by_entity[Entity.ACTIVE_BAND].get(ONLY),
         landmarks=MappingProxyType(open_by_entity[Entity.LANDMARK]),
     )
 
@@ -267,7 +267,7 @@ async def _write_series(connection: asyncpg.Connection, series: Series, snapshot
 
 
 def _anything_open(state: EventState) -> bool:
-    return bool(state.campaign or state.interest_center or state.bands or state.landmarks)
+    return bool(state.campaign or state.interest_center or state.active_band or state.landmarks)
 
 
 def _log(snapshot: Snapshot, result: IngestResult) -> None:

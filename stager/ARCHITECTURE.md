@@ -101,12 +101,25 @@ It needs Python 3.12, and a Kafka and a TimescaleDB that the computer can reach.
    ```
 4. `python -m stager migrate` once, then `python -m stager run`.
 
+## What the event tables hold
+
+One row is one period, from `started_ts` to `ended_ts` (NULL: still open), and only for what is **active**:
+the current campaign and interest center, the band in use (`active_band_events`), and every landmark whose
+`engaged` is not 0 (`landmark_events`). Bands and landmarks that are not active are not stored.
+
+```sql
+SELECT landmark_name FROM stager.landmark_events  -- active at 10:03
+WHERE habitat_id = 'habitat_05' AND started_ts <= '2026-12-30 10:03+02'
+  AND (ended_ts IS NULL OR ended_ts > '2026-12-30 10:03+02');
+```
+
 ## Database schema
 
 All tables, Alembic's `alembic_version` included, live in the PostgreSQL schema `database_schema`, because the
 database is shared with other teams. SQL names tables without the schema: every connection is opened with
 `server_settings(schema)` (`persistence/connection.py`), which puts our schema first in the search path.
 A procedure that TimescaleDB runs by itself has no such connection, so it needs its own search path (migration 006).
+Whoever replaces that procedure must set it again.
 
 `migrate` creates the schema when it is missing; otherwise the user needs no right to create schemas.
 TimescaleDB must be installed in the database already, with its functions in `public`.
@@ -127,7 +140,7 @@ SQLAlchemy models, so it cannot write migrations by itself; SQLAlchemy and psyco
 
 ```powershell
 python -m stager migrate                                  # what deployments run: upgrade + storage policies
-python -m alembic revision --rev-id 007 -m "craft depth"  # from stager/: a new, empty migration
+python -m alembic revision --rev-id 008 -m "craft depth"  # from stager/: a new, empty migration
 python -m alembic downgrade -1                            # undo the last one (it may delete data)
 ```
 

@@ -72,8 +72,8 @@ async def test_prune_deletes_only_old_closed_intervals(database_url, connection)
     await migrate(database_url, SCHEMA)
     now = datetime.now(timezone.utc)
     insert = (
-        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, engaged, started_ts, ended_ts) "
-        "VALUES ('habitat_01', $1, 'sharks', 0, $2, $3)"
+        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, started_ts, ended_ts) "
+        "VALUES ('habitat_01', $1, 'sharks', $2, $3)"
     )
     await connection.execute(insert, 1, now - 3 * DAY, now - 2 * DAY)  # old, closed -> deleted
     await connection.execute(insert, 2, now - 3 * DAY, now - HOUR)  # recently closed -> kept
@@ -91,8 +91,12 @@ async def test_scheduled_job_finds_the_tables_without_our_search_path(database_u
     await apply_storage_policies(connection, HOUR, retention=DAY)
     now = datetime.now(timezone.utc)
     await connection.execute(
-        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, engaged, started_ts, ended_ts) "
-        "VALUES ('habitat_01', 1, 'sharks', 0, $1, $2)", now - 3 * DAY, now - 2 * DAY
+        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, started_ts, ended_ts) "
+        "VALUES ('habitat_01', 1, 'sharks', $1, $2)", now - 3 * DAY, now - 2 * DAY
+    )
+    await connection.execute(
+        "INSERT INTO active_band_events (habitat_id, band_id, started_ts, ended_ts) "
+        "VALUES ('habitat_01', 1, $1, $2)", now - 3 * DAY, now - 2 * DAY
     )
     [job] = await prune_jobs(connection)
 
@@ -100,7 +104,8 @@ async def test_scheduled_job_finds_the_tables_without_our_search_path(database_u
     await server.execute(f"CALL run_job({job['job_id']})")
     await server.close()
 
-    assert await connection.fetchval("SELECT count(*) FROM landmark_events") == 0
+    for table in ("landmark_events", "active_band_events"):
+        assert await connection.fetchval(f"SELECT count(*) FROM {table}") == 0
 
 
 async def test_another_schema_keeps_its_cleanup_job(database_url, connection):

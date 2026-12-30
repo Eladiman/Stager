@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from stager.domain import Entity
+from stager.domain import Entity, Landmark
 from stager.domain.diff import ONLY
 from stager.persistence.entities import ENTITIES
 
@@ -29,19 +29,19 @@ def test_value_round_trips_through_columns(entity, entity_samples):
     assert spec.from_row(row) == (key, value)
 
 
-def test_band_sql_and_arguments():
-    spec = ENTITIES[Entity.BAND]
+def test_landmark_sql_and_arguments():
+    spec = ENTITIES[Entity.LANDMARK]
     assert spec.open_sql == (
-        "INSERT INTO available_band_events (habitat_id, band_id, band_name, started_ts) VALUES ($1, $2, $3, $4)"
+        "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, started_ts) VALUES ($1, $2, $3, $4)"
     )
     assert spec.close_sql == (
-        "UPDATE available_band_events SET ended_ts = $2 WHERE habitat_id = $1 AND band_id = $3 AND ended_ts IS NULL"
+        "UPDATE landmark_events SET ended_ts = $2 WHERE habitat_id = $1 AND landmark_id = $3 AND ended_ts IS NULL"
     )
     assert spec.load_sql == (
-        "SELECT band_id, band_name FROM available_band_events WHERE habitat_id = $1 AND ended_ts IS NULL"
+        "SELECT landmark_id, landmark_name FROM landmark_events WHERE habitat_id = $1 AND ended_ts IS NULL"
     )
-    assert spec.open_args("habitat_01", 2, "elad_v2", AT) == ("habitat_01", 2, "elad_v2", AT)
-    assert spec.close_args("habitat_01", 2, AT) == ("habitat_01", AT, 2)
+    assert spec.open_args("habitat_01", 7, Landmark("sharks"), AT) == ("habitat_01", 7, "sharks", AT)
+    assert spec.close_args("habitat_01", 7, AT) == ("habitat_01", AT, 7)
 
 
 def test_one_per_habitat_entity_has_no_key():

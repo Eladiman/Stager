@@ -18,11 +18,11 @@ class Entity(Enum):
 
     CAMPAIGN = "campaign"
     INTEREST_CENTER = "interest_center"
-    BAND = "band"
+    ACTIVE_BAND = "active_band"
     LANDMARK = "landmark"
 
 
-ONLY: Hashable = "only"  # the key of a one-per-habitat entity (campaign, interest center)
+ONLY: Hashable = "only"  # the key of a one-per-habitat entity (campaign, interest center, active band)
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ Change = Close | Open
 NOTHING_OPEN = EventState(
     campaign=None,
     interest_center=None,
-    bands=MappingProxyType({}),
+    active_band=None,
     landmarks=MappingProxyType({}),
 )  # a habitat never seen, or one just closed as stale: the next message opens everything
 
@@ -90,7 +90,7 @@ def _entities(old: EventState, new: EventState) -> Iterator[tuple[Entity, Mappin
     """Each entity as a pair of mappings, so one rule (`diff_keyed`) serves all four."""
     yield Entity.CAMPAIGN, _single(old.campaign), _single(new.campaign)
     yield Entity.INTEREST_CENTER, _single(old.interest_center), _single(new.interest_center)
-    yield Entity.BAND, old.bands, new.bands
+    yield Entity.ACTIVE_BAND, _single(old.active_band), _single(new.active_band)
     yield Entity.LANDMARK, old.landmarks, new.landmarks
 
 

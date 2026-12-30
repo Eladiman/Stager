@@ -71,7 +71,7 @@ async def test_silent_habitats_are_closed_without_a_new_message(settings, produc
     stop = asyncio.Event()
     quick = {"stale_after_seconds": 1, "watchdog_interval_seconds": 0.2}
     pod = asyncio.create_task(run(settings.model_copy(update=quick), stop))
-    await produce([1])  # one message per habitat, then nothing more
+    await produce([1], engaged=1)  # one message per habitat, then nothing more
     await eventually(lambda: _equals(count(pool, "habitat_telemetry"), len(HABITATS)))
     await eventually(lambda: _equals(
         pool.fetchval("SELECT count(*) FROM current_habitat_state WHERE is_stale"), len(HABITATS)
@@ -79,7 +79,7 @@ async def test_silent_habitats_are_closed_without_a_new_message(settings, produc
     stop.set()
     await asyncio.wait_for(pod, timeout=20)
 
-    for table in ("campaign_events", "interest_center_events", "available_band_events", "landmark_events"):
+    for table in ("campaign_events", "interest_center_events", "active_band_events", "landmark_events"):
         rows = await pool.fetch(f"SELECT DISTINCT ended_ts, is_stale FROM {table}")
         assert [tuple(row) for row in rows] == [(T0 + timedelta(seconds=5), True)], table
     assert await count(pool, "habitat_telemetry") == len(HABITATS)
