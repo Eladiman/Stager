@@ -43,8 +43,9 @@ class KafkaPublisher:
         producer_factory: type[AIOProducer] = AIOProducer,
         metadata_attempts: int = 10,
         retry_delay_seconds: float = 3.0,
+        login: dict[str, str] | None = None,
     ) -> None:
-        self._config = producer_config(bootstrap_servers, client_id)
+        self._config = {**producer_config(bootstrap_servers, client_id), **(login or {})}
         self._topic = topic
         self._partitioning = partitioning
         self._producer_factory = producer_factory

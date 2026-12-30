@@ -128,3 +128,28 @@ def test_key_hash_mode_lets_kafka_choose_the_partition():
 def test_habitat_number_mode_fails_clearly_when_topic_is_missing():
     with pytest.raises(RuntimeError, match="does not exist"):
         publish_once(Partitioning.HABITAT_NUMBER, producer_class=make_producer_class(None))
+
+
+def test_kafka_login_reaches_the_producer(habitat_env, monkeypatch):
+    monkeypatch.setenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT")
+    monkeypatch.setenv("KAFKA_SASL_MECHANISM", "SCRAM-SHA-256")
+    monkeypatch.setenv("KAFKA_USERNAME", "generator")
+    monkeypatch.setenv("KAFKA_PASSWORD", "test-password")
+    producer_class = make_producer_class()
+
+    async def scenario():
+        publisher = KafkaPublisher("kafka:9092", TOPIC, producer_factory=producer_class, login=Settings().kafka_login)
+        async with connected(publisher):
+            return producer_class.last.config
+
+    config = asyncio.run(scenario())
+    assert (config["security.protocol"], config["sasl.mechanism"]) == ("SASL_PLAINTEXT", "SCRAM-SHA-256")
+    assert (config["sasl.username"], config["sasl.password"]) == ("generator", "test-password")
+
+
+def test_incomplete_kafka_login_is_rejected_without_showing_the_password(habitat_env, monkeypatch):
+    monkeypatch.setenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT")
+    monkeypatch.setenv("KAFKA_PASSWORD", "test-password")
+    with pytest.raises(ValueError, match="KAFKA_USERNAME") as error:
+        Settings()
+    assert "test-password" not in str(error.value)
