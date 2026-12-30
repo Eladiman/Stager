@@ -1,0 +1,129 @@
+{
+  "status": "success",
+  "timestamp": "2026-12-15T16:55:44.439773+02:00",
+  "counter": 9,
+  "data": {
+    "active_band": 1,
+    "available_bands": [
+      {
+        "id": 1,
+        "name": "noam"
+      },
+      {
+        "id": 2,
+        "name": "elad"
+      },
+      {
+        "id": 3,
+        "name": "michel"
+      }
+    ],
+    "sifters": {
+      "TIDE": 0,
+      "PLUME": 0
+    },
+    "suite_path": "code\\seafloor_main",
+    "suite_version": "12_12_0.txt",
+    "campaigns": [
+      {
+        "id": 1196,
+        "startEpoch": 1797346502248,
+        "name": "mission_kelp_mapping"
+      }
+    ],
+    "craft": [
+      {
+        "CraftClass": "NARWAL",
+        "HullId": 0,
+        "Tether": -1,
+        "lat": 0,
+        "long": 0,
+        "Roll": 0,
+        "ModuleId": 0
+      },
+      {
+        "CraftClass": "NARWAL",
+        "HullId": 0,
+        "Tether": -1,
+        "lat": 0,
+        "long": 0,
+        "Roll": 0,
+        "ModuleId": 0
+      },
+      {
+        "CraftClass": "NARWAL",
+        "HullId": 279,
+        "Tether": 242,
+        "lat": 15.095210504082186,
+        "long": -17.808615502252064,
+        "Roll": 1.564632460917312,
+        "ModuleId": 0
+      }
+    ],
+    "habitat_up": 0,
+    "tethers": [
+      {
+        "TetherRef": 102,
+        "aux": 0,
+        "TetherType": 1
+      },
+      {
+        "TetherRef": -1,
+        "aux": 0,
+        "TetherType": 0
+      },
+      {
+        "TetherRef": 242,
+        "aux": 1,
+        "TetherType": 4
+      }
+    ],
+    "interest_center": {
+      "name": "Unknown (153.0986105,-26.4820928)",
+      "long": 153.0986105,
+      "time": 1797346502248,
+      "lat": -26.4820928,
+      "alt": 0,
+      "id": 425061916
+    },
+    "filters": {
+      "stuff_to_be_send": 0,
+      "more_stuf_to_be_send": 0
+    },
+    "landmarks": [
+      {
+        "id": 301197155,
+        "name": "dolphins",
+        "engaged": 0
+      },
+      {
+        "id": 1414962377,
+        "name": "whales",
+        "engaged": 0
+      },
+      {
+        "id": 753462872,
+        "name": "sharks",
+        "engaged": 0
+      },
+      {
+        "id": 809855592,
+        "name": "octopus_reef",
+        "engaged": 0
+      },
+      {
+        "id": 746586896,
+        "name": "sharks",
+        "engaged": 0
+      },
+      {
+        "id": 322196000,
+        "name": "whales",
+        "engaged": 0
+      }
+    ]
+  },
+  "target_habitat": "habitat_01",
+  "stale_flag": false,
+  "captured_at": "2026-12-15T16:55:50.764+02:00"
+}

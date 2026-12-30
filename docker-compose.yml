@@ -1,0 +1,230 @@
+# For local development only. Deployments (dev, production) live in a separate Helm project.
+#
+# Broker: generators publish to Kafka by default. To use RabbitMQ instead:
+#   MESSAGE_BROKER=rabbitmq docker compose --profile rabbitmq up -d
+#
+# Per-habitat send mode (regular | stale | out_of_order), e.g. in a .env file:
+#   HABITAT_03_MODE=stale
+#
+# Kafka UI (messages per partition, browse messages): http://localhost:8080
+# Database (TimescaleDB): localhost:5432, user/password stager/stager, database habitat, schema stager
+#   data older than retention_days (1) is deleted automatically
+#
+# Stager settings: stager/config/config.yaml. After a change: docker compose up -d --force-recreate stager-migrate stager
+#
+# Profiles:
+#   load      one extra generator simulating many habitats fast (LOAD_HABITAT_RANGE, LOAD_INTERVAL_SECONDS)
+#   rabbitmq  RabbitMQ broker (management UI on http://localhost:15672)
+
+# All generators share one image. Only generator-01 builds it, because parallel
+# builds of the same tag collide; the others reuse the local image, never pull it.
+x-generator: &generator
+  image: habitat-generator:latest
+  pull_policy: never
+  restart: unless-stopped
+  depends_on:
+    kafka-init:
+      condition: service_completed_successfully
+      required: false
+    rabbitmq:
+      condition: service_healthy
+      required: false
+
+x-generator-env: &generator-env
+  MESSAGE_BROKER: ${MESSAGE_BROKER:-kafka}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC: habitat.telemetry
+  PARTITIONING: ${PARTITIONING:-habitat_number}
+  PAYLOAD_TIMEZONE: ${PAYLOAD_TIMEZONE:-Asia/Jerusalem}
+  RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+  EXCHANGE_NAME: habitat.telemetry
+  INTERVAL_SECONDS: ${INTERVAL_SECONDS:-5}
+  STATE_CHANGE_PROBABILITY: ${STATE_CHANGE_PROBABILITY:-0.1}
+  STALE_EVERY_MESSAGES: ${STALE_EVERY_MESSAGES:-12}
+  STALE_SILENCE_SECONDS: ${STALE_SILENCE_SECONDS:-40}
+  OUT_OF_ORDER_PROBABILITY: ${OUT_OF_ORDER_PROBABILITY:-0.2}
+
+services:
+  kafka:
+    # Kafka 4.x: KRaft only, and the KIP-848 consumer protocol the stager relies on.
+    image: apache/kafka:4.1.0
+    ports:
+      - "9094:9094"   # host access: localhost:9094
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Dev only: KIP-848 members heartbeat every 1 s (default 5 s), so a new or leaving stager
+      # gets or gives up partitions within about a second. Production keeps the broker defaults.
+      KAFKA_GROUP_CONSUMER_HEARTBEAT_INTERVAL_MS: 1000
+      KAFKA_GROUP_CONSUMER_MIN_HEARTBEAT_INTERVAL_MS: 1000
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  kafka-init:
+    # Topics are infrastructure: created once here (KafkaTopic resources on OpenShift).
+    image: apache/kafka:4.1.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    environment:
+      PARTITIONS: ${KAFKA_PARTITIONS:-24}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        topics=/opt/kafka/bin/kafka-topics.sh
+        $$topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic habitat.telemetry --partitions "$$PARTITIONS" --replication-factor 1
+        $$topics --bootstrap-server kafka:9092 --create --if-not-exists \
+          --topic habitat.telemetry.dlq --partitions 1 --replication-factor 1
+        $$topics --bootstrap-server kafka:9092 --describe --topic habitat.telemetry | head -1
+
+  kafka-ui:
+    image: ghcr.io/kafbat/kafka-ui:latest
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: dev
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  rabbitmq:
+    image: rabbitmq:3.13-management
+    profiles: ["rabbitmq"]
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  timescaledb:
+    image: timescale/timescaledb:latest-pg16
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: stager
+      POSTGRES_PASSWORD: stager
+      POSTGRES_DB: habitat
+    volumes:
+      - timescaledb-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stager -d habitat"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  stager-migrate:
+    # One-shot: applies pending migrations and exits (a CI pipeline runs the same command elsewhere).
+    build: ./stager
+    image: habitat-stager:latest
+    command: ["python", "-m", "stager", "migrate"]
+    environment:
+      DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
+      CONFIG_FILE: /etc/stager/config.yaml
+    volumes:
+      - ./stager/config:/etc/stager:ro   # a ConfigMap on OpenShift
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+
+  stager:
+    # The ingestion service: consumes habitat.telemetry into the database (a Deployment on OpenShift).
+    # Scale it like OpenShift would: docker compose up -d --scale stager=3
+    build: ./stager
+    image: habitat-stager:latest
+    command: ["python", "-m", "stager", "run"]
+    environment:
+      DATABASE_URL: postgresql://stager:stager@timescaledb:5432/habitat
+      CONFIG_FILE: /etc/stager/config.yaml
+    volumes:
+      - ./stager/config:/etc/stager:ro
+    depends_on:
+      stager-migrate:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+    # `docker compose ps` shows it; on OpenShift, /readyz and /healthz become the pod's probes.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8081/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+  generator-01:
+    <<: *generator
+    build: ./generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_01
+      GENERATOR_MODE: ${HABITAT_01_MODE:-regular}
+
+  generator-02:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_02
+      GENERATOR_MODE: ${HABITAT_02_MODE:-regular}
+
+  generator-03:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_03
+      GENERATOR_MODE: ${HABITAT_03_MODE:-regular}
+
+  generator-04:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_04
+      GENERATOR_MODE: ${HABITAT_04_MODE:-regular}
+
+  generator-05:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_05
+      GENERATOR_MODE: ${HABITAT_05_MODE:-regular}
+
+  generator-06:
+    <<: *generator
+    environment:
+      <<: *generator-env
+      HABITAT_ID: habitat_06
+      GENERATOR_MODE: ${HABITAT_06_MODE:-regular}
+
+  generator-load:
+    <<: *generator
+    profiles: ["load"]
+    environment:
+      <<: *generator-env
+      HABITAT_RANGE: ${LOAD_HABITAT_RANGE:-7-56}
+      INTERVAL_SECONDS: ${LOAD_INTERVAL_SECONDS:-0.5}
+      GENERATOR_MODE: ${LOAD_MODE:-regular}
+      # Many habitats at a fast rate: per-message INFO logs would flood the output.
+      LOG_LEVEL: ${LOAD_LOG_LEVEL:-WARNING}
+
+volumes:
+  timescaledb-data:

@@ -1,0 +1,39 @@
+# Files that must not reach the image. The Dockerfile copies only what it names; this is the second guard,
+# and it keeps the build fast.
+
+# secrets
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+
+# tests and development tools
+tests/
+pytest.ini
+requirements-dev.txt
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.coverage*
+**/htmlcov/
+
+# Python leftovers and virtual environments
+**/__pycache__/
+**/*.py[cod]
+**/*.egg-info/
+**/.venv/
+**/venv/
+
+# git, editors, operating system
+**/.git
+**/.gitignore
+**/.idea/
+**/.vscode/
+**/.DS_Store
+**/Thumbs.db
+
+# logs, docs and the build files themselves
+**/*.log
+**/*.md
+Dockerfile*
+.dockerignore
