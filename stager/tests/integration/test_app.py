@@ -10,22 +10,24 @@ import asyncpg
 import pytest
 
 from stager.app import run
-from stager.config import Settings
+from stager.config import Input, KafkaCluster, KafkaInput, KafkaOutput, Output, OutputTopics, Settings
 from stager.persistence.migrator import migrate
+from tests.integration.database import IN_SCHEMA, SCHEMA
 from tests.integration.kafka_helpers import HABITATS, T0, committed, count, eventually
 
 
 @pytest.fixture
 async def settings(database_url, kafka_bootstrap, topics) -> Settings:
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     return Settings(
         database_url=database_url,
-        kafka_bootstrap_servers=kafka_bootstrap,
-        kafka_topic=topics[0],
-        kafka_dlq_topic=topics[1],
-        kafka_group_id=f"stager-app-{uuid.uuid4().hex[:8]}",
+        database_schema=SCHEMA,
+        kafka=KafkaCluster(bootstrap_servers=[kafka_bootstrap]),
+        input=Input(kafka=KafkaInput(
+            topics=[topics[0]], group_id=f"stager-app-{uuid.uuid4().hex[:8]}", commit_interval_seconds=0.2
+        )),
+        output=Output(kafka=KafkaOutput(topics=OutputTopics(dead_letter=topics[1]))),
         reorder_hold_seconds=0.2,
-        commit_interval_seconds=0.2,
         shutdown_grace_seconds=5.0,
         health_port=0,
     )
@@ -33,7 +35,7 @@ async def settings(database_url, kafka_bootstrap, topics) -> Settings:
 
 @pytest.fixture
 async def pool(database_url):
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=2, **IN_SCHEMA)
     yield pool
     await pool.close()
 
@@ -49,7 +51,8 @@ async def test_run_writes_until_stopped_and_commits_on_the_way_out(settings, pro
     await asyncio.wait_for(pod, timeout=20)
     assert time.monotonic() - started < 10
 
-    offsets = await committed(settings.kafka_bootstrap_servers, settings.kafka_group_id, settings.kafka_topic)
+    source = settings.input.kafka
+    offsets = await committed(settings.kafka.bootstrap_servers[0], source.group_id, source.topics[0])
     assert offsets == {p: 3 for p in range(len(HABITATS))}
 
 

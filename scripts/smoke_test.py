@@ -23,6 +23,7 @@ GENERATORS = [f"generator-0{n}" for n in range(1, 7)]
 HABITATS = [f"habitat_0{n}" for n in range(1, 7)]
 CORE_SERVICES = ["kafka", "kafka-init", "timescaledb", "stager-migrate", "stager", *GENERATORS]
 MIN_ROWS_PER_HABITAT = 3
+PSQL_SCHEMA = "PGOPTIONS=-csearch_path=stager"  # database_schema in stager/config/config.yaml
 
 ROWS_PER_HABITAT = """
     WITH messages AS (SELECT habitat_id, count(*) AS n FROM habitat_telemetry GROUP BY habitat_id),
@@ -80,7 +81,7 @@ def messages_per_partition() -> dict[int, int]:
 def schema_version() -> str:
     """The last migration stager-migrate applied; empty until the first one."""
     output = compose(
-        "exec", "-T", "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tAc",
+        "exec", "-T", "-e", PSQL_SCHEMA, "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tAc",
         "SELECT version_num FROM alembic_version",
         check=False,
     )
@@ -97,7 +98,7 @@ def wait_for_migrations(timeout_seconds: float) -> str:
 def rows_per_habitat() -> dict[str, tuple[int, int]]:
     """(telemetry rows, event rows) per habitat that the stager has written."""
     output = compose(
-        "exec", "-T", "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tA", "-F", "|",
+        "exec", "-T", "-e", PSQL_SCHEMA, "timescaledb", "psql", "-U", "stager", "-d", "habitat", "-tA", "-F", "|",
         "-c", ROWS_PER_HABITAT,
         check=False,
     )

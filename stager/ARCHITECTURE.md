@@ -22,12 +22,14 @@ stager/
 │   ├── timeparse.py     timestamp / captured_at rules
 │   └── parser.py        parse_message → Snapshot, or InvalidMessage
 ├── persistence/     PostgreSQL / TimescaleDB adapter
+│   ├── connection.py    the search path that lets SQL find our schema
 │   ├── migrator.py      brings the schema up to date with Alembic
 │   ├── storage.py       retention, compression, prune job
 │   ├── entities.py      registry: interval entity → table, columns, open/close/load SQL
 │   ├── timeseries.py    registry: time-series table → columns, insert SQL
 │   └── repository.py    one message = one transaction, a savepoint per part; closes silent habitats
 ├── messaging/       Kafka adapter
+│   ├── connection.py    the cluster's nodes and the login, shared by both clients
 │   ├── consumer.py      KIP-848 group member: consume → processor, pause/resume, commit; rebalance
 │   ├── dead_letter.py   invalid messages to the DLQ topic, unchanged, with the reason in headers
 │   └── offsets.py       per partition: commit only up to the lowest unfinished message
@@ -82,7 +84,33 @@ without touching them.
 `config.py` lists every setting with its default. An environment variable wins over the YAML file named by
 `CONFIG_FILE`, which wins over the default. `config/config.yaml` lists every
 setting, with the values Docker Compose uses. It is not part of the image: each deployment (a separate Helm
-project) mounts its own file. Only `DATABASE_URL` is set in the environment (a Secret): it contains a password.
+project) mounts its own file. Only the secrets are set in the environment (a Secret): `DATABASE_URL`,
+`KAFKA_USERNAME` and `KAFKA_PASSWORD`. A setting inside a section is `INPUT__KAFKA__GROUP_ID` there.
+
+### Running it without Docker
+
+It needs Python 3.12, and a Kafka and a TimescaleDB that the computer can reach. In this folder:
+
+1. `py -3.12 -m venv .venv`, then `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt`
+2. Copy `local.env.example` to `local.env` and fill it in. Git ignores the copy.
+3. PyCharm: module `stager`, parameters `run`, this folder as working directory, `local.env` as the
+   environment file. In PowerShell, load the file into the terminal:
+
+   ```powershell
+   Get-Content local.env | Where-Object { $_ -match '^\w+=' } | ForEach-Object { $name, $value = $_ -split '=', 2; Set-Item "env:$name" $value }
+   ```
+4. `python -m stager migrate` once, then `python -m stager run`.
+
+## Database schema
+
+All tables, Alembic's `alembic_version` included, live in the PostgreSQL schema `database_schema`, because the
+database is shared with other teams. SQL names tables without the schema: every connection is opened with
+`server_settings(schema)` (`persistence/connection.py`), which puts our schema first in the search path.
+A procedure that TimescaleDB runs by itself has no such connection, so it needs its own search path (migration 006).
+
+`migrate` creates the schema when it is missing; otherwise the user needs no right to create schemas.
+TimescaleDB must be installed in the database already, with its functions in `public`.
+Your own queries: `stager.habitat_telemetry`, or `SET search_path TO stager, public` first.
 
 ## Logs
 
@@ -99,7 +127,7 @@ SQLAlchemy models, so it cannot write migrations by itself; SQLAlchemy and psyco
 
 ```powershell
 python -m stager migrate                                  # what deployments run: upgrade + storage policies
-python -m alembic revision --rev-id 006 -m "craft depth"  # from stager/: a new, empty migration
+python -m alembic revision --rev-id 007 -m "craft depth"  # from stager/: a new, empty migration
 python -m alembic downgrade -1                            # undo the last one (it may delete data)
 ```
 

@@ -18,6 +18,8 @@ from typing import Any
 
 from confluent_kafka import KafkaError, KafkaException, Producer
 
+from stager.messaging.connection import KafkaConnection
+
 Key = bytes | str | None
 Value = bytes | str
 Headers = list[tuple[str, bytes]]
@@ -35,7 +37,7 @@ def dead_letter_headers(source_topic: str, partition: int, offset: int, reason: 
 class DeadLetterProducer:
     def __init__(
         self,
-        bootstrap_servers: str,
+        connection: KafkaConnection,
         topic: str,
         *,
         source_topic: str,
@@ -47,7 +49,7 @@ class DeadLetterProducer:
         self._source_topic = source_topic
         self._timeout = delivery_timeout
         self._producer = producer_factory({
-            "bootstrap.servers": bootstrap_servers,
+            **connection.client_config(),
             "client.id": client_id,
             "acks": "all",               # confirmed by every in-sync replica
             "enable.idempotence": True,  # a retry never writes it twice

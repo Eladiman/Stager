@@ -9,7 +9,7 @@ from stager.persistence.migrator import alembic_config
 
 @pytest.fixture
 def migrations() -> list:
-    script = ScriptDirectory.from_config(alembic_config("postgresql://unused"))
+    script = ScriptDirectory.from_config(alembic_config("postgresql://unused", "stager"))
     return list(reversed(list(script.walk_revisions())))
 
 
@@ -26,4 +26,4 @@ def test_file_names_start_with_their_version(migrations):
 
 def test_password_with_a_percent_sign_is_accepted():
     url = "postgresql://stager:50%25off@localhost/habitat"
-    assert alembic_config(url).attributes["database_url"] == url
+    assert alembic_config(url, "stager").attributes["database_url"] == url

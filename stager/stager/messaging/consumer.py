@@ -13,6 +13,8 @@ Rebalance (KIP-848: the broker assigns partitions, incrementally and sticky):
                 close() runs this too, so shutdown and rebalance are one path.
     lost        another pod may already own them: release at once, commit nothing
 
+A refused login is not an exception: the client reports it to `_on_error` and tries again by itself, forever.
+
 The consumer depends on a `Sink` protocol, not on the pipeline: the processor satisfies it.
 """
 from __future__ import annotations
@@ -26,9 +28,12 @@ from typing import Any, Protocol
 from confluent_kafka import KafkaError, KafkaException, Message, TopicPartition
 from confluent_kafka.aio import AIOConsumer
 
+from stager.messaging.connection import KafkaConnection
+
 logger = logging.getLogger(__name__)
 
 FINAL_COMMIT_TIMEOUT = 5.0  # seconds
+ERROR_WINDOW = 30.0  # seconds; a refused login is repeated about twice a second, so once per window is enough
 
 
 class Sink(Protocol):
@@ -38,16 +43,16 @@ class Sink(Protocol):
 
     def committable(self, partition: int) -> int | None: ...
 
-    def should_pause(self, partition: int) -> bool: ...
+    def should_pause(self, partition: int, sharing: int) -> bool: ...  # sharing = partitions this pod reads
 
-    def may_resume(self, partition: int) -> bool: ...
+    def may_resume(self, partition: int, sharing: int) -> bool: ...
 
     async def release(self, partitions: Collection[int], grace: float) -> dict[int, int]: ...
 
 
-def consumer_config(bootstrap_servers: str, group_id: str, client_id: str) -> dict[str, Any]:
+def consumer_config(connection: KafkaConnection, group_id: str, client_id: str) -> dict[str, Any]:
     return {
-        "bootstrap.servers": bootstrap_servers,
+        **connection.client_config(),
         "group.id": group_id,
         "client.id": client_id,
         "group.protocol": "consumer",     # KIP-848: the broker assigns partitions, incrementally
@@ -73,7 +78,7 @@ class TelemetryConsumer:
         self,
         sink: Sink,
         *,
-        bootstrap_servers: str,
+        connection: KafkaConnection,
         topic: str,
         group_id: str,
         commit_interval: float,
@@ -89,8 +94,8 @@ class TelemetryConsumer:
         self._grace = release_grace
         self._batch_size = batch_size
         self._poll_timeout = poll_timeout
-        config = consumer_config(bootstrap_servers, group_id, client_id)
-        self._consumer = consumer_factory({**config, "on_commit": self._on_commit})
+        config = consumer_config(connection, group_id, client_id)
+        self._consumer = consumer_factory({**config, "on_commit": self._on_commit, "error_cb": self._on_error})
         self._owned: set[int] = set()
         self._paused: set[int] = set()
         self._committed: dict[int, int] = {}  # confirmed by Kafka
@@ -98,6 +103,8 @@ class TelemetryConsumer:
         self._running = False
         self._last_beat = time.monotonic()
         self._reading = False
+        self._logged_errors: dict[int, float] = {}  # error code -> when it was last logged
+        self._login_refused_at: float | None = None
 
     @property
     def owned(self) -> frozenset[int]:
@@ -116,6 +123,11 @@ class TelemetryConsumer:
     def reading(self) -> bool:
         """Whether the loop has completed a round."""
         return self._reading
+
+    @property
+    def login_refused(self) -> bool:
+        """Whether Kafka refused the username or password just now."""
+        return self._login_refused_at is not None and time.monotonic() - self._login_refused_at < ERROR_WINDOW
 
     async def run(self) -> None:
         """Consume until `stop()`; then close, which releases and commits every owned partition."""
@@ -156,9 +168,19 @@ class TelemetryConsumer:
         else:
             logger.warning("Kafka: %s", error)  # transient: the client retries by itself
 
+    async def _on_error(self, error: KafkaError) -> None:
+        """Trouble with the connection itself; the client keeps trying, so it is only reported."""
+        now = time.monotonic()
+        if error.code() in (KafkaError._AUTHENTICATION, KafkaError.SASL_AUTHENTICATION_FAILED):
+            self._login_refused_at = now
+        if now - self._logged_errors.get(error.code(), -ERROR_WINDOW) >= ERROR_WINDOW:
+            self._logged_errors[error.code()] = now
+            logger.warning("Kafka: %s", error)
+
     async def _apply_backpressure(self) -> None:
-        pause = sorted(p for p in self._owned - self._paused if self._sink.should_pause(p))
-        resume = sorted(p for p in self._paused if self._sink.may_resume(p))
+        sharing = len(self._owned)
+        pause = sorted(p for p in self._owned - self._paused if self._sink.should_pause(p, sharing))
+        resume = sorted(p for p in self._paused if self._sink.may_resume(p, sharing))
         if pause:
             await self._consumer.pause(self._partitions(pause))
             self._paused.update(pause)

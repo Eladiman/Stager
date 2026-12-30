@@ -17,6 +17,7 @@ from stager.domain import Verdict
 from stager.persistence import IngestResult, Repository
 from stager.persistence.migrator import migrate
 from stager.pipeline import Processor, Retry
+from tests.integration.database import IN_SCHEMA, SCHEMA
 
 T0 = datetime(2026, 12, 15, 14, 55, 44, tzinfo=timezone.utc)
 ISRAEL = timezone(timedelta(hours=2))
@@ -62,8 +63,8 @@ class DeadLetters:
 
 @pytest.fixture
 async def repository(database_url):
-    await migrate(database_url)
-    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=4)
+    await migrate(database_url, SCHEMA)
+    pool = await asyncpg.create_pool(database_url, min_size=1, max_size=4, **IN_SCHEMA)
     yield Repository(pool, stale_after=timedelta(seconds=30))
     await pool.close()
 
@@ -210,12 +211,12 @@ async def test_database_outage_is_retried_without_skipping(repository, make, sen
     await send(processor, 10)
     await send(processor, 11)
     await eventually(lambda: "habitat_01" in processor.stuck)
-    assert (processor.should_pause(0), processor.should_pause(1)) == (True, False)
+    assert (processor.should_pause(0, 1), processor.should_pause(1, 1)) == (True, False)
 
     await eventually(settled(processor))
     assert spy.counters() == [10, 11]
     assert processor.stuck == frozenset()
-    assert (processor.should_pause(0), processor.may_resume(0)) == (False, True)
+    assert (processor.should_pause(0, 1), processor.may_resume(0, 1)) == (False, True)
 
 
 async def test_in_flight_limit_pauses_and_resumes_at_half(repository, make, send):
@@ -226,14 +227,16 @@ async def test_in_flight_limit_pauses_and_resumes_at_half(repository, make, send
 
     for counter in (12, 13, 14):  # #11 is missing, so they are held
         await send(processor, counter)
-    assert (processor.should_pause(0), processor.may_resume(0)) == (False, False)  # 3: above half, below the limit
+    assert (processor.should_pause(0, 1), processor.may_resume(0, 1)) == (False, False)  # 3: above half, below the limit
+
+    assert processor.should_pause(0, 2)  # shared with another partition, the limit is 2 each
 
     await send(processor, 15)
-    assert processor.should_pause(0)
+    assert processor.should_pause(0, 1)
 
     await send(processor, 11)
     await eventually(settled(processor))
-    assert (processor.should_pause(0), processor.may_resume(0)) == (False, True)
+    assert (processor.should_pause(0, 1), processor.may_resume(0, 1)) == (False, True)
     assert spy.counters() == [10, 11, 12, 13, 14, 15]
 
 

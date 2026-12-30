@@ -12,11 +12,12 @@ import logging
 import time
 
 import pytest
-from confluent_kafka import KafkaException, TopicPartition
+from confluent_kafka import KafkaError, KafkaException, TopicPartition
 
-from stager.messaging import TelemetryConsumer, consumer, consumer_config, offsets_to_commit
+from stager.messaging import KafkaConnection, TelemetryConsumer, consumer, consumer_config, offsets_to_commit
 
 TOPIC = "habitat.telemetry"
+CONNECTION = KafkaConnection(["kafka:9092"])
 
 
 class FakeError:
@@ -139,6 +140,7 @@ class FakeSink:
         self.submitted: list[tuple[int, int]] = []
         self.offsets: dict[int, int] = {}
         self.pause: set[int] = set()
+        self.sharing: list[int] = []
         self.released: list[tuple[list[int], float]] = []
         self.final: dict[int, int] = {}
 
@@ -149,10 +151,11 @@ class FakeSink:
     def committable(self, partition):
         return self.offsets.get(partition)
 
-    def should_pause(self, partition) -> bool:
+    def should_pause(self, partition, sharing) -> bool:
+        self.sharing.append(sharing)
         return partition in self.pause
 
-    def may_resume(self, partition) -> bool:
+    def may_resume(self, partition, sharing) -> bool:
         return partition not in self.pause
 
     async def release(self, partitions, grace):
@@ -169,7 +172,7 @@ async def run(script: list, *, sink: FakeSink | None = None, commit_interval: fl
         return made[-1]
 
     telemetry = TelemetryConsumer(
-        sink, bootstrap_servers="kafka:9092", topic=TOPIC, group_id="stager",
+        sink, connection=CONNECTION, topic=TOPIC, group_id="stager",
         commit_interval=commit_interval, release_grace=5.0, consumer_factory=factory,
     )
     made[0].telemetry = telemetry
@@ -181,7 +184,7 @@ async def run(script: list, *, sink: FakeSink | None = None, commit_interval: fl
 
 
 def test_config_uses_kip_848_and_manual_commits():
-    config = consumer_config("kafka:9092", "stager", "stager-1")
+    config = consumer_config(CONNECTION, "stager", "stager-1")
     assert config["group.protocol"] == "consumer"
     assert config["enable.auto.commit"] is False
     assert config["auto.offset.reset"] == "earliest"
@@ -223,6 +226,7 @@ async def test_only_the_partition_the_sink_names_is_paused():
     sink.pause = {1}
     kafka, _, _ = await run([assign(0, 1), [msg(1, 3)], []], sink=sink)
     assert (kafka.paused, kafka.resumed) == ([[1]], [])
+    assert set(sink.sharing) == {2}  # the pod reads two partitions
 
 
 class ResumingSink(FakeSink):
@@ -232,13 +236,13 @@ class ResumingSink(FakeSink):
         super().__init__()
         self.paused_once = False
 
-    def should_pause(self, partition) -> bool:
+    def should_pause(self, partition, sharing) -> bool:
         if self.paused_once:
             return False
         self.paused_once = True
         return True
 
-    def may_resume(self, partition) -> bool:
+    def may_resume(self, partition, sharing) -> bool:
         return self.paused_once
 
 
@@ -262,12 +266,33 @@ async def test_fatal_error_stops_and_still_closes():
         made.append(FakeConsumer(config, [assign(0), [FakeMessage(0, 0, FakeError(fatal=True))]]))
         return made[-1]
 
-    telemetry = TelemetryConsumer(sink, bootstrap_servers="k", topic=TOPIC, group_id="g",
+    telemetry = TelemetryConsumer(sink, connection=CONNECTION, topic=TOPIC, group_id="g",
                                   commit_interval=1.0, release_grace=5.0, consumer_factory=factory)
     made[0].telemetry = telemetry
     with pytest.raises(KafkaException):
         await telemetry.run()
     assert made[0].closed
+
+
+async def test_refused_login_is_reported_once_and_forgotten_when_it_stops(monkeypatch, caplog):
+    kafka, _, telemetry = await run([])
+    refused = KafkaError(KafkaError._AUTHENTICATION, "invalid credentials")
+    assert not telemetry.login_refused
+
+    for _ in range(3):
+        await kafka.config["error_cb"](refused)
+    await kafka.config["error_cb"](KafkaError(KafkaError._ALL_BROKERS_DOWN, "3/3 brokers are down"))
+    assert telemetry.login_refused
+    assert caplog.text.count("invalid credentials") == 1 and "brokers are down" in caplog.text
+
+    monkeypatch.setattr(consumer, "ERROR_WINDOW", 0.0)  # the last refusal is long ago
+    assert not telemetry.login_refused
+
+
+async def test_unreachable_broker_is_not_a_refused_login():
+    kafka, _, telemetry = await run([])
+    await kafka.config["error_cb"](KafkaError(KafkaError._TRANSPORT, "connection refused"))
+    assert not telemetry.login_refused
 
 
 # ----------------------------------------------------------------------------- rebalance
@@ -312,7 +337,7 @@ async def test_loop_reports_that_it_moves():
     sink = SlowSink()
     kafka = FakeConsumer({}, [assign(0), [msg(0, 1), msg(0, 2)], []])
     telemetry = kafka.telemetry = TelemetryConsumer(
-        sink, bootstrap_servers="kafka:9092", topic=TOPIC, group_id="stager",
+        sink, connection=CONNECTION, topic=TOPIC, group_id="stager",
         commit_interval=3600, release_grace=5.0, consumer_factory=lambda config: kafka,
     )
     await telemetry.run()

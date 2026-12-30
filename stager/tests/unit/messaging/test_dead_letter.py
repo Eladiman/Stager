@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 from confluent_kafka import KafkaError, KafkaException
 
-from stager.messaging import DeadLetterProducer, dead_letter_headers
+from stager.messaging import DeadLetterProducer, KafkaConnection, dead_letter_headers
 
 RAW = b'{"target_habitat": "habitat_01", "counter": '  # cut off: not valid JSON
 
@@ -39,7 +39,7 @@ def producer(**fake) -> tuple[DeadLetterProducer, list[FakeProducer]]:
         made.append(FakeProducer(config, **fake))
         return made[-1]
 
-    return DeadLetterProducer("kafka:9092", "habitat.telemetry.dlq", source_topic="habitat.telemetry",
+    return DeadLetterProducer(KafkaConnection(["kafka:9092"], message_max_bytes=5_000_000), "habitat.telemetry.dlq", source_topic="habitat.telemetry",
                               producer_factory=factory), made
 
 
@@ -82,3 +82,4 @@ def test_producer_is_durable_and_idempotent():
     _, (fake,) = producer()
     assert fake.config["acks"] == "all" and fake.config["enable.idempotence"] is True
     assert fake.config["bootstrap.servers"] == "kafka:9092"
+    assert fake.config["message.max.bytes"] == 5_000_000  # or a large invalid message could not be sent on

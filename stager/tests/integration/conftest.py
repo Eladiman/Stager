@@ -16,6 +16,7 @@ import pytest
 from confluent_kafka import Producer
 from confluent_kafka.admin import AdminClient, NewTopic
 
+from tests.integration.database import IN_SCHEMA
 from tests.integration.kafka_helpers import HABITATS, body, partition_of
 
 TEST_DATABASE_URL = os.environ.get("STAGER_TEST_DATABASE_URL")
@@ -55,7 +56,7 @@ async def drop_database(admin: asyncpg.Connection, name: str, attempts: int = 20
 
 @pytest.fixture
 async def connection(database_url):
-    connection = await asyncpg.connect(database_url)
+    connection = await asyncpg.connect(database_url, **IN_SCHEMA)
     try:
         yield connection
     finally:

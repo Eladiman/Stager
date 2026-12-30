@@ -19,6 +19,9 @@ class Reader(Protocol):
     @property
     def reading(self) -> bool: ...  # it completed at least one round
 
+    @property
+    def login_refused(self) -> bool: ...  # Kafka does not accept the username or password
+
 
 class Workers(Protocol):
     """The habitats' writers; the Processor provides them."""
@@ -48,6 +51,8 @@ class Health:
         """Reasons this pod cannot work right now. Only an error's type is given: its text may hold
         connection details."""
         reasons = [] if self._reader.reading else ["not reading from Kafka yet"]
+        if self._reader.login_refused:
+            reasons.append("Kafka refuses the login")
         try:
             await self._ping()
         except Exception as error:

@@ -6,6 +6,7 @@ import pytest
 from stager.domain import Entity
 from stager.persistence.entities import ENTITIES
 from stager.persistence.migrator import migrate
+from tests.integration.database import SCHEMA
 
 OPENED = datetime(2026, 12, 15, 14, 55, 44, tzinfo=timezone.utc)
 CLOSED = datetime(2026, 12, 15, 14, 55, 49, tzinfo=timezone.utc)
@@ -13,7 +14,7 @@ CLOSED = datetime(2026, 12, 15, 14, 55, 49, tzinfo=timezone.utc)
 
 @pytest.mark.parametrize("entity", list(Entity))
 async def test_open_load_close(entity, entity_samples, database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     spec = ENTITIES[entity]
     key, value = entity_samples[entity]
 
@@ -28,7 +29,7 @@ async def test_open_load_close(entity, entity_samples, database_url, connection)
 
 
 async def test_close_all_as_stale_ends_every_open_row(entity_samples, database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     for entity, spec in ENTITIES.items():
         key, value = entity_samples[entity]
         await connection.execute(spec.open_sql, *spec.open_args("habitat_01", key, value, OPENED))

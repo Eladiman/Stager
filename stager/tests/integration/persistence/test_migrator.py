@@ -1,7 +1,9 @@
 import asyncio
 import os
 import sys
+import uuid
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit, urlunsplit
 
 import asyncpg
 import pytest
@@ -9,15 +11,16 @@ from alembic import command
 from alembic.script import ScriptDirectory
 
 from stager.persistence.migrator import ALEMBIC_INI, alembic_config, migrate
+from tests.integration.database import SCHEMA
 
 EVENT_TABLES = {"campaign_events", "interest_center_events", "available_band_events", "landmark_events"}
 HYPERTABLES = {"craft_telemetry", "tether_telemetry", "habitat_telemetry", "root_snapshots"}
 T0 = datetime(2026, 11, 19, 11, 13, 29, tzinfo=timezone.utc)
-HEAD = ScriptDirectory.from_config(alembic_config("postgresql://unused")).get_current_head()
-COLUMNS = """
+HEAD = ScriptDirectory.from_config(alembic_config("postgresql://unused", SCHEMA)).get_current_head()
+COLUMNS = f"""
     SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns
-    WHERE table_schema = 'public' ORDER BY 1, 2"""
-INDEXES = "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1"
+    WHERE table_schema = '{SCHEMA}' ORDER BY 1, 2"""
+INDEXES = f"SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = '{SCHEMA}' ORDER BY 1"
 
 
 async def version(connection) -> str | None:
@@ -25,23 +28,23 @@ async def version(connection) -> str | None:
 
 
 async def downgrade(database_url: str, target: str) -> None:
-    await asyncio.to_thread(command.downgrade, alembic_config(database_url), target)
+    await asyncio.to_thread(command.downgrade, alembic_config(database_url, SCHEMA), target)
 
 
 async def test_creates_schema(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     assert await version(connection) == HEAD
     tables = {
         row["tablename"]
-        for row in await connection.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")
+        for row in await connection.fetch("SELECT tablename FROM pg_tables WHERE schemaname = $1", SCHEMA)
     }
     assert EVENT_TABLES | HYPERTABLES | {"current_habitat_state", "alembic_version"} <= tables
     assert "tether_events" not in tables
 
 
 async def test_hypertables_use_7_day_chunks_and_compression(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     rows = await connection.fetch(
         """
@@ -63,7 +66,7 @@ async def test_hypertables_use_7_day_chunks_and_compression(database_url, connec
 
 
 async def test_state_table_has_version_and_stale_columns(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     await connection.execute(
         "INSERT INTO current_habitat_state (habitat_id, last_seen_ts) VALUES ('habitat_01', $1)", T0
@@ -73,7 +76,7 @@ async def test_state_table_has_version_and_stale_columns(database_url, connectio
 
 
 async def test_band_ids_are_bigint(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     types = dict(await connection.fetch(
         "SELECT table_name || '.' || column_name, data_type FROM information_schema.columns "
@@ -84,10 +87,10 @@ async def test_band_ids_are_bigint(database_url, connection):
 
 
 async def test_running_again_changes_nothing(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     columns = await connection.fetch(COLUMNS)
 
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     assert await version(connection) == HEAD
     assert await connection.fetch(COLUMNS) == columns
@@ -98,7 +101,7 @@ async def test_concurrent_runs_wait_for_each_other(database_url, connection):
     runs = [
         await asyncio.create_subprocess_exec(
             sys.executable, "-m", "alembic", "upgrade", "head",
-            cwd=ALEMBIC_INI.parent, env={**os.environ, "DATABASE_URL": database_url},
+            cwd=ALEMBIC_INI.parent, env={**os.environ, "DATABASE_URL": database_url, "DATABASE_SCHEMA": SCHEMA},
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
         )
         for _ in range(3)
@@ -111,7 +114,7 @@ async def test_concurrent_runs_wait_for_each_other(database_url, connection):
 
 
 async def test_undoing_and_applying_again_gives_the_same_schema_and_keeps_rows(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     columns, indexes = await connection.fetch(COLUMNS), await connection.fetch(INDEXES)
     await connection.execute(
         "INSERT INTO habitat_telemetry (recorded_ts, habitat_id, active_band) VALUES ($1, 'habitat_01', 1)",
@@ -122,7 +125,7 @@ async def test_undoing_and_applying_again_gives_the_same_schema_and_keeps_rows(d
     await downgrade(database_url, "001")
     assert await version(connection) == "001"
     assert await connection.fetch(COLUMNS) != columns
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     assert await connection.fetch(COLUMNS) == columns
     assert await connection.fetch(INDEXES) == indexes
@@ -130,7 +133,7 @@ async def test_undoing_and_applying_again_gives_the_same_schema_and_keeps_rows(d
 
 
 async def test_the_first_migration_cannot_be_undone(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
 
     with pytest.raises(NotImplementedError, match="delete all data"):
         await downgrade(database_url, "base")
@@ -139,7 +142,7 @@ async def test_the_first_migration_cannot_be_undone(database_url, connection):
 
 
 async def test_second_open_interval_for_same_key_is_rejected(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     insert = (
         "INSERT INTO landmark_events (habitat_id, landmark_id, landmark_name, engaged, started_ts, ended_ts) "
         "VALUES ('habitat_01', 7, 'sharks', $1, $2, $3)"
@@ -153,7 +156,7 @@ async def test_second_open_interval_for_same_key_is_rejected(database_url, conne
 
 
 async def test_one_open_campaign_per_habitat(database_url, connection):
-    await migrate(database_url)
+    await migrate(database_url, SCHEMA)
     insert = (
         "INSERT INTO campaign_events (habitat_id, campaign_id, campaign_name, start_epoch, started_ts) "
         "VALUES ($1, $2, 'mission_atlantic_sea', 1794818791950, $3)"
@@ -163,3 +166,43 @@ async def test_one_open_campaign_per_habitat(database_url, connection):
 
     with pytest.raises(asyncpg.UniqueViolationError):
         await connection.execute(insert, "habitat_01", 2215, T0)
+
+
+@pytest.fixture
+async def limited_user():
+    """A login without special rights; dropped after the test's database (so ask for it first)."""
+    name = f"stager_test_{uuid.uuid4().hex[:12]}"
+    admin = await asyncpg.connect(os.environ["STAGER_TEST_DATABASE_URL"])
+    await admin.execute(f"CREATE ROLE {name} LOGIN PASSWORD 'test'")
+    yield name
+    await admin.execute(f"DROP ROLE {name}")
+    await admin.close()
+
+
+async def test_database_shared_with_other_teams(limited_user, database_url, connection):
+    """An administrator made our schema; our user may not create any, and public holds other teams' tables."""
+    await connection.execute("CREATE EXTENSION IF NOT EXISTS timescaledb")
+    await connection.execute(f"CREATE SCHEMA {SCHEMA} AUTHORIZATION {limited_user}")
+    await connection.execute("CREATE TABLE public.alembic_version (version_num TEXT)")
+    await connection.execute("INSERT INTO public.alembic_version VALUES ('their_version')")
+    await connection.execute("CREATE TABLE public.campaign_events (theirs INT)")
+    await connection.execute("GRANT SELECT ON ALL TABLES IN SCHEMA public TO PUBLIC")
+    parts = urlsplit(database_url)
+    ours = urlunsplit(parts._replace(netloc=f"{limited_user}:test@{parts.hostname}:{parts.port or 5432}"))
+
+    await migrate(ours, SCHEMA)
+    await migrate(ours, SCHEMA)  # and again
+
+    assert await connection.fetchval(f"SELECT version_num FROM {SCHEMA}.alembic_version") == HEAD
+    assert await connection.fetchval("SELECT version_num FROM public.alembic_version") == "their_version"
+    in_public = await connection.fetch("SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")
+    assert [row["tablename"] for row in in_public] == ["alembic_version", "campaign_events"]
+
+
+async def test_two_schemas_do_not_touch_each_other(database_url, connection):
+    await migrate(database_url, SCHEMA)
+    await migrate(database_url, "stager_other")
+    await downgrade(database_url, "001")
+
+    assert await version(connection) == "001"
+    assert await connection.fetchval("SELECT version_num FROM stager_other.alembic_version") == HEAD

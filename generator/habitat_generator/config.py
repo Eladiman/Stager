@@ -9,7 +9,10 @@ Environment variables:
     MESSAGE_BROKER              kafka | rabbitmq   (default: kafka)
 
     kafka:
-    KAFKA_BOOTSTRAP_SERVERS     localhost:9092
+    KAFKA_BOOTSTRAP_SERVERS     localhost:9092   (several nodes: comma list)
+    KAFKA_SECURITY_PROTOCOL     PLAINTEXT = no login | SASL_PLAINTEXT = username and password
+    KAFKA_SASL_MECHANISM        SCRAM-SHA-256 | SCRAM-SHA-512 | PLAIN   (with a login)
+    KAFKA_USERNAME, KAFKA_PASSWORD
     KAFKA_TOPIC                 habitat.telemetry   (message key = habitat id)
     PARTITIONING                habitat_number | key_hash   (default: habitat_number)
                                 habitat_number: partition = (habitat number - 1) % partitions
@@ -39,9 +42,10 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from habitat_generator.modes import Mode
@@ -78,7 +82,7 @@ def parse_habitat_list(text: str) -> tuple[str, ...]:
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(frozen=True)
+    model_config = SettingsConfigDict(frozen=True, hide_input_in_errors=True)  # an error must not show a password
 
     habitat_id: str | None = None
     habitat_ids: str | None = None
@@ -86,6 +90,10 @@ class Settings(BaseSettings):
 
     message_broker: MessageBroker = MessageBroker.KAFKA
     kafka_bootstrap_servers: str = "localhost:9092"
+    kafka_security_protocol: Literal["PLAINTEXT", "SASL_PLAINTEXT"] = "PLAINTEXT"
+    kafka_sasl_mechanism: Literal["SCRAM-SHA-256", "SCRAM-SHA-512", "PLAIN"] | None = None
+    kafka_username: str | None = None
+    kafka_password: SecretStr | None = None
     kafka_topic: str = "habitat.telemetry"
     partitioning: Partitioning = Partitioning.HABITAT_NUMBER
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
@@ -113,6 +121,25 @@ class Settings(BaseSettings):
         except (ZoneInfoNotFoundError, ValueError) as error:
             raise ValueError(f"PAYLOAD_TIMEZONE is not a known time zone: {value!r}") from error
         return value
+
+    @model_validator(mode="after")
+    def _check_kafka_login(self) -> Settings:
+        login = (self.kafka_sasl_mechanism, self.kafka_username, self.kafka_password)
+        if self.kafka_security_protocol != "PLAINTEXT" and not all(login):
+            raise ValueError("SASL_PLAINTEXT needs KAFKA_SASL_MECHANISM, KAFKA_USERNAME and KAFKA_PASSWORD")
+        return self
+
+    @property
+    def kafka_login(self) -> dict[str, str]:
+        """The Kafka client's login settings; empty without a login."""
+        if self.kafka_security_protocol == "PLAINTEXT":
+            return {}
+        return {
+            "security.protocol": self.kafka_security_protocol,
+            "sasl.mechanism": self.kafka_sasl_mechanism or "",
+            "sasl.username": self.kafka_username or "",
+            "sasl.password": self.kafka_password.get_secret_value() if self.kafka_password else "",
+        }
 
     @model_validator(mode="after")
     def _check_habitats(self) -> Settings:
