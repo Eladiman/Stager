@@ -3,6 +3,8 @@
 Parts, in order:
     events                          lock the habitat's state row, classify the message, diff its state
                                     against what is open, write the event tables and the state row
+    latest                          overwrite the habitat's last message; skipped when this one is late or a
+                                    duplicate, or when the events part failed
     habitat, crafts, tethers, raw   the time series (raw only when enabled)
 
 A part that fails on its data (a data or constraint error) is rolled back alone and reported; the
@@ -66,6 +68,11 @@ ADVANCE_STATE_ROW = """
     WHERE habitat_id = $1
     RETURNING state_version"""
 TOUCH_STATE_ROW = "UPDATE current_habitat_state SET updated_at = NOW() WHERE habitat_id = $1"
+WRITE_LATEST = """
+    INSERT INTO latest_snapshots (habitat_id, recorded_ts, counter, raw_payload) VALUES ($1, $2, $3, $4)
+    ON CONFLICT (habitat_id) DO UPDATE
+    SET recorded_ts = EXCLUDED.recorded_ts, counter = EXCLUDED.counter,
+        raw_payload = EXCLUDED.raw_payload, updated_at = NOW()"""
 
 SWEEP_LOCK_KEY = 0x5354_4147_4552_5357  # "STAGERSW"
 # Silent: the last message is old AND nothing was written recently. The second condition leaves
@@ -122,6 +129,8 @@ class Repository:
             events = await _savepoint(connection, "events", failures, self._events, connection, snapshot, cached)
             if events is None:  # rolled back, but the habitat is alive: `close_silent` must not close it
                 await connection.execute(TOUCH_STATE_ROW, snapshot.habitat_id)
+            elif events.position.verdict.moves_state:  # the habitat's row is locked: no newer one can slip in
+                await _savepoint(connection, "latest", failures, _write_latest, connection, snapshot)
             for series in self._series:
                 await _savepoint(connection, series.name, failures, _write_series, connection, series, snapshot)
         result = IngestResult(
@@ -208,7 +217,7 @@ async def load_open_state(connection: asyncpg.Connection, habitat_id: str) -> Ev
     return EventState(
         campaign=open_by_entity[Entity.CAMPAIGN].get(ONLY),
         interest_center=open_by_entity[Entity.INTEREST_CENTER].get(ONLY),
-        bands=MappingProxyType(open_by_entity[Entity.BAND]),
+        active_band=open_by_entity[Entity.ACTIVE_BAND].get(ONLY),
         landmarks=MappingProxyType(open_by_entity[Entity.LANDMARK]),
     )
 
@@ -260,6 +269,12 @@ async def _reopen_stale(connection: asyncpg.Connection, habitat_id: str, ended: 
         await connection.execute(spec.reopen_stale_sql, habitat_id, ended)
 
 
+async def _write_latest(connection: asyncpg.Connection, snapshot: Snapshot) -> None:
+    await connection.execute(
+        WRITE_LATEST, snapshot.habitat_id, snapshot.recorded_ts, snapshot.counter, snapshot.raw_json
+    )
+
+
 async def _write_series(connection: asyncpg.Connection, series: Series, snapshot: Snapshot) -> None:
     rows = series.args(snapshot)
     if rows:
@@ -267,7 +282,7 @@ async def _write_series(connection: asyncpg.Connection, series: Series, snapshot
 
 
 def _anything_open(state: EventState) -> bool:
-    return bool(state.campaign or state.interest_center or state.bands or state.landmarks)
+    return bool(state.campaign or state.interest_center or state.active_band or state.landmarks)
 
 
 def _log(snapshot: Snapshot, result: IngestResult) -> None:

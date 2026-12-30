@@ -52,26 +52,28 @@ async def test_run_writes_until_stopped_and_commits_on_the_way_out(settings, pro
     assert time.monotonic() - started < 10
 
     source = settings.input.kafka
+    assert await count(pool, "latest_snapshots") == len(HABITATS)
+    assert await count(pool, "root_snapshots") == 0  # the history is off by default
     offsets = await committed(settings.kafka.bootstrap_servers[0], source.group_id, source.topics[0])
     assert offsets == {p: 3 for p in range(len(HABITATS))}
 
 
 async def test_run_follows_the_settings(settings, produce, pool):
     stop = asyncio.Event()
-    pod = asyncio.create_task(run(settings.model_copy(update={"enable_raw_snapshots": False}), stop))
+    pod = asyncio.create_task(run(settings.model_copy(update={"enable_raw_snapshots": True}), stop))
     await produce([1])
     await eventually(lambda: _equals(count(pool, "habitat_telemetry"), len(HABITATS)))
     stop.set()
     await asyncio.wait_for(pod, timeout=20)
 
-    assert await count(pool, "root_snapshots") == 0
+    assert await count(pool, "root_snapshots") == len(HABITATS)
 
 
 async def test_silent_habitats_are_closed_without_a_new_message(settings, produce, pool):
     stop = asyncio.Event()
     quick = {"stale_after_seconds": 1, "watchdog_interval_seconds": 0.2}
     pod = asyncio.create_task(run(settings.model_copy(update=quick), stop))
-    await produce([1])  # one message per habitat, then nothing more
+    await produce([1], engaged=1)  # one message per habitat, then nothing more
     await eventually(lambda: _equals(count(pool, "habitat_telemetry"), len(HABITATS)))
     await eventually(lambda: _equals(
         pool.fetchval("SELECT count(*) FROM current_habitat_state WHERE is_stale"), len(HABITATS)
@@ -79,7 +81,7 @@ async def test_silent_habitats_are_closed_without_a_new_message(settings, produc
     stop.set()
     await asyncio.wait_for(pod, timeout=20)
 
-    for table in ("campaign_events", "interest_center_events", "available_band_events", "landmark_events"):
+    for table in ("campaign_events", "interest_center_events", "active_band_events", "landmark_events"):
         rows = await pool.fetch(f"SELECT DISTINCT ended_ts, is_stale FROM {table}")
         assert [tuple(row) for row in rows] == [(T0 + timedelta(seconds=5), True)], table
     assert await count(pool, "habitat_telemetry") == len(HABITATS)

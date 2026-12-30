@@ -11,6 +11,7 @@ from stager.domain.diff import (
 )
 from stager.domain.ordering import LastSeen, Position, Verdict, classify
 from stager.domain.snapshot import (
+    ActiveBand,
     Campaign,
     CraftRow,
     EventState,
@@ -23,6 +24,7 @@ from stager.domain.snapshot import (
 
 __all__ = [
     "NOTHING_OPEN",
+    "ActiveBand",
     "Campaign",
     "Change",
     "Close",

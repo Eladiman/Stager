@@ -1,6 +1,6 @@
 """Where each interval entity is stored: its table, key column and value columns.
 
-The diff names *what* changed (`Entity.BAND`, key 2); this registry says where that lives and builds
+The diff names *what* changed (`Entity.LANDMARK`, key 7); this registry says where that lives and builds
 the SQL for it. Table and column names are fixed constants here, so building SQL text from them is
 safe; values always travel as query parameters ($1, $2, ...).
 """
@@ -12,14 +12,14 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
-from stager.domain import Campaign, Entity, InterestCenter, Landmark
+from stager.domain import ActiveBand, Campaign, Entity, InterestCenter, Landmark
 from stager.domain.diff import ONLY
 
 
 @dataclass(frozen=True)
 class EntitySpec:
     table: str
-    key_column: str | None  # None: one interval per habitat (campaign, interest center)
+    key_column: str | None  # None: one interval per habitat (campaign, interest center, active band)
     value_columns: tuple[str, ...]
     to_columns: Callable[[Any], tuple]  # domain value -> column values, in value_columns order
     from_columns: Callable[..., Any]    # column values -> domain value
@@ -86,10 +86,10 @@ ENTITIES: Mapping[Entity, EntitySpec] = MappingProxyType({
         "interest_center_events", None,
         ("interest_id", "interest_name", "lat", "lon", "alt", "center_time"), astuple, InterestCenter,
     ),
-    Entity.BAND: EntitySpec(
-        "available_band_events", "band_id", ("band_name",), lambda name: (name,), lambda name: name
+    Entity.ACTIVE_BAND: EntitySpec(
+        "active_band_events", None, ("band_id", "band_name"), astuple, ActiveBand
     ),
     Entity.LANDMARK: EntitySpec(
-        "landmark_events", "landmark_id", ("landmark_name", "engaged"), astuple, Landmark
+        "landmark_events", "landmark_id", ("landmark_name",), astuple, Landmark
     ),
 })
