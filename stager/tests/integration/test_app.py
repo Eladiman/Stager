@@ -52,19 +52,21 @@ async def test_run_writes_until_stopped_and_commits_on_the_way_out(settings, pro
     assert time.monotonic() - started < 10
 
     source = settings.input.kafka
+    assert await count(pool, "latest_snapshots") == len(HABITATS)
+    assert await count(pool, "root_snapshots") == 0  # the history is off by default
     offsets = await committed(settings.kafka.bootstrap_servers[0], source.group_id, source.topics[0])
     assert offsets == {p: 3 for p in range(len(HABITATS))}
 
 
 async def test_run_follows_the_settings(settings, produce, pool):
     stop = asyncio.Event()
-    pod = asyncio.create_task(run(settings.model_copy(update={"enable_raw_snapshots": False}), stop))
+    pod = asyncio.create_task(run(settings.model_copy(update={"enable_raw_snapshots": True}), stop))
     await produce([1])
     await eventually(lambda: _equals(count(pool, "habitat_telemetry"), len(HABITATS)))
     stop.set()
     await asyncio.wait_for(pod, timeout=20)
 
-    assert await count(pool, "root_snapshots") == 0
+    assert await count(pool, "root_snapshots") == len(HABITATS)
 
 
 async def test_silent_habitats_are_closed_without_a_new_message(settings, produce, pool):

@@ -32,7 +32,8 @@ Settings:
                             chunks, so keep it well below RETENTION_DAYS (e.g. 1 hour for 1 day).
 
     ingestion:
-    ENABLE_RAW_SNAPSHOTS    true. Also store each message as received in root_snapshots.
+    ENABLE_RAW_SNAPSHOTS    false. true = also keep every message as received, in root_snapshots. That is by
+                            far the largest table; latest_snapshots always has each habitat's last message.
     STALE_AFTER_SECONDS     30. A habitat silent for longer is closed as stale: its open intervals
                             end at its last message.
     WATCHDOG_INTERVAL_SECONDS
@@ -143,7 +144,7 @@ class Settings(BaseSettings):
     retention_days: int | None = Field(default=None, ge=1)
     chunk_interval_hours: int = Field(default=7 * 24, ge=1)
 
-    enable_raw_snapshots: bool = True
+    enable_raw_snapshots: bool = False
     stale_after_seconds: int = Field(default=30, ge=1)
     watchdog_interval_seconds: float = Field(default=5.0, gt=0)
     reorder_hold_seconds: float = Field(default=1.5, gt=0)

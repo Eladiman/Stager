@@ -35,7 +35,7 @@ retention_days: 1                          # older data is DELETED; remove the l
 chunk_interval_hours: 1                    # keep it well below the retention; 168 (7 days) for long retention
 
 # --- ingestion
-enable_raw_snapshots: true                 # also store each message as received
+enable_raw_snapshots: false                # true: also keep every message as received (much storage)
 reorder_hold_seconds: 1.5                  # how long to wait for a missing earlier message
 stale_after_seconds: 30                    # a habitat silent for longer is closed as stale
 watchdog_interval_seconds: 5               # how often to look for silent habitats
